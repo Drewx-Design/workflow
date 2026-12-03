@@ -1,6 +1,8 @@
 # Workflow
 
-Evidence for specific claims in my portfolio, not a mirror of my working tools.
+My personal AI coding workflow: what I use, how the pieces work, and why I've made these choices.
+
+I'm sharing the setup so you can borrow the parts that make sense for your own work. It evolves as I use it; dated notes distinguish newer changes from the published code snapshots. The examples, source excerpts, and results also give you a way to assess my approach.
 
 These notes cover my personal AI coding workflow. I use agents to investigate and implement changes. That creates coordination work of its own: findings need to become actionable issues, the backlog needs an order, workers need supervision, and unfinished work needs preserving.
 
