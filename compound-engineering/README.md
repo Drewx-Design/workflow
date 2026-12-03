@@ -4,7 +4,7 @@
 
 I use Compound Engineering to move from a product question to a reviewed change. My adaptations divide responsibilities between models, keep implementation within the agreed scope, and carry useful lessons into the next task. I define the product goals and make the decisions that need my judgment.
 
-The underlying method and plugin come from [Compound Engineering, maintained by Kieran Klaassen and Trevin Chow](https://every.to/guides/compound-engineering). This page describes the workflow recorded in my private configuration repository as of **November 24, 2026**. The tools elsewhere in this repository support that workflow; the [development notes](#development-notes) distinguish recent work from the published source snapshots.
+The underlying method and plugin come from [Compound Engineering, maintained by Kieran Klaassen and Trevin Chow](https://every.to/guides/compound-engineering). This page describes my setup as reviewed on **December 3, 2026**. The tools elsewhere in this repository support that workflow; the [development notes](#development-notes) distinguish recent work from the published source snapshots. The full working configuration remains private, but the responsibility boundaries and examples here can be adapted separately.
 
 ## From question to working product
 
@@ -22,14 +22,24 @@ These are my configured roles, rather than a general ranking of models:
 | --- | --- | --- |
 | Brainstorming, substantial plans, orchestration, and synthesis | Claude | Does the proposed work serve the product goal? |
 | Repository research, implementation, debugging, and most code review | Codex | Does the approach fit the actual code, and does the change work? |
-| Consequential architecture and readiness checks | Codex Astra | Is there a material implementation or release problem? |
+| Consequential architecture and readiness checks | Codex Sol; Astra for the cases below | Is there a material implementation or release problem? |
 | Unresolved design and interaction choices | Claude Fable 5.2 | Which alternative best serves the user, and what evidence could reverse that choice? |
-| Premise and risk review | GLM-5.3 | Which assumption, failure case, or alternative has been missed? |
+| Premise and risk review | GLM-5.4 | Which assumption, failure case, or alternative has been missed? |
 | Advisory scope review of substantial UI plans and final UI changes | Kimi K3.1 Pro | Does the work add unrequested interface elements or omit required ones? |
 
-The current configuration requests `gpt-6.2-sol` at `high` for routine detached workers and `gpt-6.2-astra` for senior checkpoints, with `high` for implementation and debugging or `xhigh` for review. The November 20 routine-model decision followed a [replay of five past implementation tasks](../results/2026-11-24-worker-selection.md). These are requested settings; the records distinguish them from any model identity the service can verify.
+I select Codex by tier. A helper resolves the newest listed model in that tier, and the job runner records the concrete requested ID for each dispatch. The helper caches the catalog for a day and reports when it falls back to an older catalog or a pinned model. Routine workers request Sol at `high`; senior plan and code judgments usually request Sol at `xhigh`.
 
-If Claude is unavailable, Codex can fill its planning and synthesis roles, with the substitution recorded and a separate GLM review for substantial plans. A second model from the same family is still same-family review.
+The November 20 routine-model decision followed a [replay of five past implementation tasks](../results/2026-11-24-worker-selection.md). That comparison applies to the versions tested. Automatically selecting a newer version does not establish that it performs better. Dispatch records distinguish requested settings from any model identity the service can verify.
+
+If Claude is unavailable, Codex Sol at `xhigh` can fill its planning and synthesis roles, with the substitution recorded and a separate GLM review for substantial plans. A second model from the same family is still same-family review.
+
+### Matching review cost to the decision
+
+On November 27, I narrowed Astra's role after reviewing its usage cost. It remains available for plan or code reviews involving irreversible consequences, debugging after three falsified Sol hypotheses, or a task where I explicitly request it. It normally runs at `high`; `xhigh` requires my instruction. Other senior reviews use Sol with the separate GLM role retained.
+
+The detached-job runner requires a reason for an Astra start and checks a six-start allowance per local day. Going beyond that allowance requires a recorded override from me; resumed Astra jobs also count as new starts. This policy is due for review on December 11 using the job records.
+
+For another possible reviewer, I have built a [blind comparison of Gemini Neon and GLM](../results/2026-12-03-reviewer-trial.md). The trial separates citation validity, useful findings, and overlap between reviewers. Its results do not change the working review process while the comparison is sealed.
 
 ### Keeping a reviewer based on what it catches
 
@@ -77,7 +87,7 @@ Before implementation, I also use a [bounded product-investigation method](../pr
 
 ## Development notes
 
-These November 24 notes describe work in my development repositories. Intake, the sorter, and cleanup are published here as design notes; the coordinator also has a dated source snapshot. The current configuration, scripts, and shared skills are maintained in a private repository. These pages summarize selected methods without exporting personal settings or project memory.
+These notes were reviewed on December 3 against my development repositories. Intake, the sorter, and cleanup are published here as design notes; the coordinator also has a dated source snapshot. The current configuration, scripts, and shared skills are maintained in a private repository. These pages summarize selected methods without exporting personal settings or project memory.
 
 **Sorter: explain selection, then follow the outcome.** New reporting has merged into the development repository. It explains why issues stayed out of the working set and follows considered work through eligibility, selection, confirmed board placement, and later outcomes. A replay can test whether removing a particular rule would have changed admission, while reporting the coverage of the evidence.
 
@@ -91,13 +101,15 @@ The newer reporting also distinguishes work ready to build from work needing inv
 
 ### Moving the workflow across operating systems
 
-The November 24 migration changes bring the worker runner, cleanup sweep, and three guard hooks into shared implementations for Windows and macOS. The sweep isolates operating-system differences in one module. Five API-backed skills also share a bash helper per skill, with credentials read through the appropriate local store. An existing PowerShell entry point remains where another workflow still depends on it.
+My Mac and Windows setup now uses links into a shared configuration checkout. Tools change through reviewed PRs. A session-start hook separately commits and syncs eligible project memory, checks for credential patterns, and excludes designated local-only projects. Settings, credentials, and schedules have their own setup steps. The old export script has been retired.
 
-The migration preserves the same workflow rules on both systems. For example, two scope guards imported a Unix-only locking module and would have stopped enforcing their rules on Windows. The change adds platform-specific locking and tests for both systems. Review also corrected a planned Windows cancellation command to preserve the existing restriction against stopping unrelated processes.
+Several sessions can save notes while sync is running. The hook prepares the merge separately, checks the affected files before replacing them, and stops on conflicts or unexpected edits. Installation has an undo path that restores the renamed originals. These choices address the particular problem of keeping working files available while another session updates the shared setup.
 
-Both migration PRs passed their Windows and macOS CI jobs. The workflow now treats failures in the configured Windows suites as errors; earlier migration stages had temporarily reported some of them without failing the job. Two tests of Mac Keychain entry points remain Mac-only. This is evidence that the shared implementation passes the configured checks. Switching both computers to that implementation and completing the live checks remain separate rollout work.
+The worker runner, sweep, and guard hooks share implementations across the two systems; operating-system differences stay in the relevant adapters. Migration review caught Unix-only locking in two scope guards and preserved the existing Windows cancellation restriction against stopping unrelated processes. CI exercises both systems, including scripts reached through links. Mac Keychain entry-point tests remain Mac-only, and the Windows installer job samples interruption points while macOS tests all of them.
 
-These details were checked against the private repository's merged code, CI configuration, PR checks, and review records at revision `30321b2`. They describe the newer implementation; the public coordinator source remains the November 11 snapshot.
+The December 3 review confirmed the Windows installation links directly. Merged records document the Mac cutover and subsequent use. This update is grounded in private repository revision `6f9cebf`. The public coordinator source remains the November 11 snapshot.
+
+To adapt this setup, choose one home for each tool, separate automatic note sync from reviewed code changes, and test installation through the links the tools will actually use. Keep a way to restore the previous installation before switching machines.
 
 ## How the tools fit
 

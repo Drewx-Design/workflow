@@ -27,7 +27,7 @@ This avoids treating “I did not receive a confirmation” as “the worker did
 
 ## What I keep manual
 
-The coordinator does not perform the worker's task, answer product questions for me, or merge PRs. I supply decisions and authorize continuation after holds. On request, it can close eligible finished worker sessions; it retains their worktrees for the separate [cleanup sweep](../worktree-cleanup/CURRENT.md).
+In the published snapshot, the coordinator does not perform the worker's task, answer product questions for me, or merge PRs. I supply decisions and authorize continuation after holds. On request, it can close eligible finished worker sessions; it retains their worktrees for the separate [cleanup sweep](../worktree-cleanup/CURRENT.md). The newer version's automatic closeout is described below.
 
 ## Implementation evidence
 
@@ -35,7 +35,7 @@ The [fixture notes](tests/fixtures/README.md) document real producer behavior th
 
 ## Newer development workflow
 
-As of November 24, my private development version adds a standing fixer lane and a decision panel. The source in this folder remains the November 11 snapshot; the additions below are not included in it.
+As of December 3, my private development version includes a standing fixer lane, a decision panel, queued comments, and automatic session closeout. The source in this folder remains the November 11 snapshot; the additions below are not included in it.
 
 **From ranked issue to draft PR.** The fixer lane reads the sorter's ready list and starts up to three workers within the repository's shared capacity. Each start rechecks the live issue and excludes work already claimed or linked to an open PR. Workers use the normal implementation or debugging workflow, add missing acceptance criteria before building, and finish with draft PRs and tests. They ask before building UI. I decide product questions and review and merge the result.
 
@@ -43,8 +43,16 @@ The lane stops starting work when four fixer PRs are waiting, or when it cannot 
 
 **A recommendation with the question.** Each coordinator has a short brief describing the lane's outcomes, deferred work, and decisions that need me. It can settle routine technical questions within that scope. For a decision that needs me, it supplies a recommendation and reason in the worker's session. A read-only panel groups pending decisions across repositories owned by that coordinator and lets me jump to the relevant session.
 
-The fixer lane is being evaluated through its initial starts and review outcomes. These notes describe implemented selection and supervision behavior, not a measured increase in completed work.
+**Comments can wait for the worker.** If I send a comment while a worker is busy, the coordinator records it as queued. At the next eligible turn boundary, queued comments are combined into one prompt through the normal delivery path. For example, “Keep the existing export format” and then “Add a test for empty exports” can reach the worker together. Queueing does not count as confirmed delivery. Matching conversation evidence confirms receipt, and comments already typed by hand are removed from the queue instead of sent again.
+
+**Names and status follow the session.** Worker labels such as C2-A appear in session names and tabs, and coordinators take their tab's name. Before escalating a decision, the coordinator reads the worker's current screen. Newer checks recognize open forms that are not yet in the transcript and turns started by background work. A follow-up note expires when the worker changes state, so an old request does not keep appearing as a current decision.
+
+**Finished sessions can close themselves.** Automatic closeout now covers ad-hoc sessions as well as issue workers. An eligible ad-hoc session can close after its branch's PR merges, or after 72 settled hours when there is no open PR. Pending decisions, queued comments, follow-up work, and other hold conditions keep it open; busy sessions are never closed this way. The threshold followed a recorded audit of 589 resumptions of settled ad-hoc sessions, whose longest interval was 49 hours. Session closeout leaves worktree removal to the separate sweep.
+
+**Long sessions notice updates.** The coordinator reports when its skill instructions change. On POSIX, the newer watcher can reload changed code while retaining its process ID and lock. A watcher from before that change needs an initial restart to gain this behavior. These mechanisms keep an old session from silently using an outdated workflow for days.
+
+These changes describe implemented behavior in an evolving personal tool. The December 2 coordinator update passed its Windows and macOS CI jobs. No updated delivery-reliability or completed-work measurement is published here.
 
 ## Explore or adapt
 
-This snapshot was built and run on Windows 11; I now work on macOS. Borrow the coordination patterns and adapt the tool and workflow assumptions. [Requirements, installation, tests, state locations, and recovery](ADAPTING.md) are in the adaptation guide.
+This snapshot was built and run on Windows 11; my current workflow spans Windows and macOS. Borrow the coordination patterns and adapt the tool and workflow assumptions. Start with explicit ownership, a distinction between queued and delivered messages, and a rule for when a session may close. [Requirements, installation, tests, state locations, and recovery](ADAPTING.md) for the published snapshot are in the adaptation guide.

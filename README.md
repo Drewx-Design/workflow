@@ -37,9 +37,9 @@ I use and refine this workflow across Windows and macOS. The sorter makes my pri
 
 The coordinator is published with its source and tests as a sanitized reference snapshot. Intake, the sorter and cleanup are published as design notes; their full implementations are private. Intake also includes a [read-only excerpt of its automatic-action qualification rules](ai-intake/excerpt/README.md). A short [usage note](results/2026-10-27.md) records activity from the deployed tools.
 
-The [November 24 workflow update](compound-engineering/README.md) explains how I keep rules in one authoritative place and revise model assignments using evidence. A [five-task worker replay](results/2026-11-24-worker-selection.md) informed the latest routine model setting. The [coordinator's development notes](herdr-coordinator/README.md#newer-development-workflow) describe a fixer lane that selects eligible issues and ends at draft PRs for my review. The cleanup folder describes the earlier implementation and [its replacement](worktree-cleanup/CURRENT.md).
+The [December 3 setup notes](compound-engineering/README.md) cover model roles, cost controls, and shared configuration across my two computers. A [five-task worker replay](results/2026-11-24-worker-selection.md) informed the November routine-model decision; a newer [blind reviewer comparison](results/2026-12-03-reviewer-trial.md) describes how I evaluate a possible additional reviewer. The [coordinator's development notes](herdr-coordinator/README.md#newer-development-workflow) cover issue selection, queued comments, and session closeout. The cleanup folder describes [worktree recovery and transcript backup](worktree-cleanup/CURRENT.md).
 
-The latest [Windows/macOS migration](compound-engineering/README.md#moving-the-workflow-across-operating-systems) brings the worker runner, sweep, guard hooks, and API helpers into shared implementations. Its merged PRs passed CI on both systems; switching the live machines remains separate rollout work.
+The [Windows/macOS migration](compound-engineering/README.md#moving-the-workflow-across-operating-systems) has moved into use. Tools share one configuration repository, while changes to tools and automatic memory sync follow different paths. The setup notes record what was verified and which details still depend on the machine.
 
 ## Borrowing the ideas
 
