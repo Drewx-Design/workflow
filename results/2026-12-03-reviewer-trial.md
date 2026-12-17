@@ -2,7 +2,7 @@
 
 [Back to the setup](../compound-engineering/README.md) · [Other usage and experiment notes](README.md)
 
-I built a blind trial to decide whether Gemini 4 Neon adds useful judgment beside GLM. This December 3 note describes the implemented evaluation method. It publishes no winner, current score, or claim that the trial has completed.
+I built a blind trial to decide whether Gemini 4 Neon adds useful judgment beside GLM. The method below was recorded on December 3 while the trial was still sealed; the [December 6 outcome](#december-6-outcome) records the resulting decision and retirement of the trial machinery.
 
 ## What the comparison holds constant
 
@@ -26,4 +26,12 @@ The per-role scorecard supports a keep-or-remove decision. A model could help wi
 4. Judge anonymous answers, record duplicate findings, and separate failed calls from completed answers.
 5. Decide which role to retain from the results, then retire the experiment when it has answered its question.
 
-The tooling and method were checked against private configuration revision `6f9cebf`. This public note contains no trial responses, project packets, or private evaluation results.
+## December 6 outcome
+
+On December 6, the blind comparison ended with Gemini 4 Neon clearly ahead of GLM on code review: the anonymous judge preferred Neon 30–2, and Neon invented under 1% of cited claims compared to GLM's 25–30%.
+
+Separating operational failures from finding quality proved essential. Neon failed roughly 12% of calls (29 of 245 trial arms), and 10 of the 12 runs GLM won were Neon failures (7) or empty answers (3).
+
+I promoted Neon to a standing high-risk reviewer — covering final review of irreversible-set code before Ready, frozen Durable plans beside GLM, debug escalations after two falsified hypotheses, and a weekly contradiction sweep of the global instructions — while GLM keeps routine volume and acts as the recorded fallback. An empty or failed Neon response counts as a failed review, never a clean one: retry once, then substitute GLM and record it. The same change retired about 3,000 lines of trial replay, claim-checking, runner, and scorecard machinery once the decision was settled.
+
+The method and December 6 decision were checked against private configuration revision `a5ee88b`. This public note contains no raw trial responses, project packets, or private code excerpts.
