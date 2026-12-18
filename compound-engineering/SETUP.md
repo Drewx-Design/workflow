@@ -1,6 +1,6 @@
 # Setup Guide: Running the Full Compound Engineering Loop with Neon + Claude Code
 
-[Back to How I use Compound Engineering](README.md) · [Starter Instructions](starter-instructions.md) · [Neon Review Skill](../neon/README.md) · [Herdr Coordinator](../herdr-coordinator/README.md) · [Worktree Cleanup](../worktree-cleanup/README.md)
+[Back to How I use Compound Engineering](README.md) · [Starter Instructions](starter-instructions.md) · [Guard Hooks](../hooks/README.md) · [Neon Review Skill](../neon/README.md) · [Herdr Coordinator](../herdr-coordinator/README.md) · [Worktree Cleanup](../worktree-cleanup/README.md)
 
 This guide walks through setting up the end-to-end **Compound Engineering** workflow using **two model families** — **Gemini 4 Neon** (via Antigravity `agy`) and **Claude Code** — orchestrated inside **[Herdr](https://herdr.dev)** with automatic worktree cleanup.
 
@@ -16,6 +16,7 @@ The goal: you start from a product question or `/ce:brainstorm` (or a GitHub iss
 | **Coordinator** | **Gemini 4 Neon** (`agy` in Herdr) — or Claude Code | Runs [herdr-coordinator](../herdr-coordinator/README.md): spawns workers in isolated Git worktrees, pushes them across stages, answers routine technical/testing/sequencing questions against your lane brief, rotates long sessions at stage boundaries (`fresh`), triggers `ce:retro` after merge, and surfaces only real decisions to you. |
 | **Workers** | **Claude Code** (in Herdr tabs) | Runs the [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin) stages inside isolated worktrees: `/ce:brainstorm`, `/ce:plan`, `/ce:work`, `/ce:debug`, `/ce:code-review`, `/ce:commit-push-pr`, `/ce:compound`, `/ce:handoff`, `/ce:retro`. |
 | **Independent Reviewer** | **Gemini 4 Neon** ([neon skill](../neon/README.md)) | Reviews Claude's frozen plans, risky diffs, and 2-hypothesis debug stalls via `neon.py` (tools denied, strict JSON findings) so the author's model family never grades its own homework alone. |
+| **Guard Hooks** | **[hooks](../hooks/README.md)** | Two lightweight Claude Code hooks: `stage_context_guard.py` prompts for `/ce:handoff` at 400K tokens or after compaction before stage transitions; `scope_plan_guard.py` nudges before `/ce:work` or `/lfg` when a UI plan is missing `R-scope` or a surface inventory. |
 | **Housekeeping** | **[worktree-cleanup](../worktree-cleanup/README.md)** | Removes verified clean, merged worktrees immediately on closeout; salvages dirty/abandoned trees onto local `salvage/` branches nightly so nothing is lost. |
 
 *(Optional later: you can add Codex or GLM as extra implementation or premise-review seats without changing the loop — see [README.md](README.md#who-handles-which-decisions).)*
@@ -63,7 +64,7 @@ The goal: you start from a product question or `/ce:brainstorm` (or a GitHub iss
 ### Step 1 — Install the Compound Engineering plugin in Claude Code
 Follow [EveryInc/compound-engineering-plugin](https://github.com/EveryInc/compound-engineering-plugin) to install the plugin so `/ce:brainstorm`, `/ce:plan`, `/ce:work`, `/ce:debug`, `/ce:code-review`, `/ce:commit-push-pr`, `/ce:compound`, `/ce:handoff`, `/ce:retro`, and `/lfg` are available in Claude Code.
 
-### Step 2 — Clone this repo and install `herdr-coordinator` + `worktree-cleanup`
+### Step 2 — Clone this repo and install skills, hooks & cleanup
 
 **macOS / Linux:**
 ```bash
@@ -76,7 +77,12 @@ ln -s ~/CodeProjects/workflow/herdr-coordinator ~/.agents/skills/herdr-coordinat
 ln -s ~/CodeProjects/workflow/neon ~/.agents/skills/neon
 ln -s ~/.agents/skills/neon ~/.claude/skills/neon
 
-# 2. Link worktree cleanup and create your config
+# 2. Link the stage context guard & scope plan guard hooks
+mkdir -p ~/.claude/hooks ~/.claude/logs
+ln -s ~/CodeProjects/workflow/hooks/stage_context_guard.py ~/.claude/hooks/stage_context_guard.py
+ln -s ~/CodeProjects/workflow/hooks/scope_plan_guard.py ~/.claude/hooks/scope_plan_guard.py
+
+# 3. Link worktree cleanup and create your config
 mkdir -p ~/.claude/scripts ~/.claude/worktree-sweep
 ln -s ~/CodeProjects/workflow/worktree-cleanup ~/.claude/scripts/worktree-sweep
 cp ~/.claude/scripts/worktree-sweep/config.example.json ~/.claude/worktree-sweep/config.json
@@ -86,31 +92,36 @@ cp ~/.claude/scripts/worktree-sweep/config.example.json ~/.claude/worktree-sweep
 ```powershell
 git clone https://github.com/Drewx-Design/workflow.git "$HOME/CodeProjects/workflow"
 
-New-Item -ItemType Directory -Force -Path "$HOME/.claude/skills", "$HOME/.agents/skills", "$HOME/.claude/scripts", "$HOME/.claude/worktree-sweep" | Out-Null
+New-Item -ItemType Directory -Force -Path "$HOME/.claude/skills", "$HOME/.agents/skills", "$HOME/.claude/hooks", "$HOME/.claude/logs", "$HOME/.claude/scripts", "$HOME/.claude/worktree-sweep" | Out-Null
 New-Item -ItemType Junction -Path "$HOME/.claude/skills/herdr-coordinator" -Target "$HOME/CodeProjects/workflow/herdr-coordinator"
 New-Item -ItemType Junction -Path "$HOME/.agents/skills/herdr-coordinator" -Target "$HOME/CodeProjects/workflow/herdr-coordinator"
 New-Item -ItemType Junction -Path "$HOME/.agents/skills/neon" -Target "$HOME/CodeProjects/workflow/neon"
 New-Item -ItemType Junction -Path "$HOME/.claude/skills/neon" -Target "$HOME/.agents/skills/neon"
+Copy-Item "$HOME/CodeProjects/workflow/hooks/stage_context_guard.py" "$HOME/.claude/hooks/stage_context_guard.py"
+Copy-Item "$HOME/CodeProjects/workflow/hooks/scope_plan_guard.py" "$HOME/.claude/hooks/scope_plan_guard.py"
 New-Item -ItemType Junction -Path "$HOME/.claude/scripts/worktree-sweep" -Target "$HOME/CodeProjects/workflow/worktree-cleanup"
 Copy-Item "$HOME/CodeProjects/workflow/worktree-cleanup/config.example.json" "$HOME/.claude/worktree-sweep/config.json"
 ```
 
-### Step 3 — Allow coordinator commands & verify tests
+### Step 3 — Allow coordinator commands, wire hooks & verify tests
 1. **Claude Code permissions** (`/permissions` → Allow): add `Bash(python3 *herdr_coord.py*)` (macOS) or `PowerShell(python *herdr_coord.py*)` / `Bash(python *herdr_coord.py*)` (Windows).
-2. **Edit `~/.claude/worktree-sweep/config.json`**: set `"roots"` to the directories holding your Git repos (e.g., `["~/CodeProjects"]`) and remove any paths that don't exist on your machine.
-3. **Optional Herdr Insight panel (macOS/Linux):**
+2. **Wire the two guard hooks in `~/.claude/settings.json`**: copy the `"hooks"` snippet from [hooks/README.md](../hooks/README.md#wire-into-claudesettingsjson).
+3. **Edit `~/.claude/worktree-sweep/config.json`**: set `"roots"` to the directories holding your Git repos (e.g., `["~/CodeProjects"]`) and remove any paths that don't exist on your machine.
+4. **Optional Herdr Insight panel (macOS/Linux):**
    ```bash
    herdr plugin link ~/.claude/skills/herdr-coordinator
    ```
-4. **Optional background schedules:**
+5. **Optional background schedules:**
    - Coordinator reboot recovery: see [herdr-coordinator/README.md](../herdr-coordinator/README.md#enable--verify)
    - Nightly worktree cleanup: see [worktree-cleanup/README.md](../worktree-cleanup/README.md#5-schedule-nightly-runs-optional)
-5. **Verify all test suites pass:**
+6. **Verify all test suites pass:**
    ```bash
    (cd ~/.claude/skills/herdr-coordinator && pytest -q)
    (cd ~/.claude/scripts/worktree-sweep && node --test test/*.test.mjs)
    bash ~/.agents/skills/neon/scripts/test_ask_neon.sh
    bash ~/.agents/skills/neon/scripts/test_neon.sh
+   bash ~/CodeProjects/workflow/hooks/tests/test_stage_context_guard.sh
+   bash ~/CodeProjects/workflow/hooks/tests/test_scope_plan_guard.sh
    ```
 
 ### Step 4 — Install your global operating instructions
