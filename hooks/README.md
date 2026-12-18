@@ -17,8 +17,8 @@ Both hooks fail open on unexpected input or I/O errors so a hook bug never wedge
 
 ```bash
 mkdir -p ~/.claude/hooks ~/.claude/logs
-ln -s ~/CodeProjects/workflow/hooks/stage_context_guard.py ~/.claude/hooks/stage_context_guard.py
-ln -s ~/CodeProjects/workflow/hooks/scope_plan_guard.py ~/.claude/hooks/scope_plan_guard.py
+cp ~/CodeProjects/workflow/hooks/stage_context_guard.py ~/.claude/hooks/stage_context_guard.py
+cp ~/CodeProjects/workflow/hooks/scope_plan_guard.py ~/.claude/hooks/scope_plan_guard.py
 ```
 
 ### Windows (PowerShell)

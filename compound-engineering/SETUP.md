@@ -64,27 +64,27 @@ The goal: you start from a product question or `/ce:brainstorm` (or a GitHub iss
 ### Step 1 — Install the Compound Engineering plugin in Claude Code
 Follow [EveryInc/compound-engineering-plugin](https://github.com/EveryInc/compound-engineering-plugin) to install the plugin so `/ce:brainstorm`, `/ce:plan`, `/ce:work`, `/ce:debug`, `/ce:code-review`, `/ce:commit-push-pr`, `/ce:compound`, `/ce:handoff`, `/ce:retro`, and `/lfg` are available in Claude Code.
 
-### Step 2 — Clone this repo and install skills, hooks & cleanup
+### Step 2 — Clone this repo and copy skills, hooks & cleanup into place
 
 **macOS / Linux:**
 ```bash
 git clone https://github.com/Drewx-Design/workflow.git ~/CodeProjects/workflow
 
-# 1. Link the coordinator AND neon review skills for BOTH Claude Code and Antigravity (agy / Neon)
+# 1. Copy the coordinator AND neon review skills for BOTH Claude Code and Antigravity (agy / Neon)
 mkdir -p ~/.claude/skills ~/.agents/skills
-ln -s ~/CodeProjects/workflow/herdr-coordinator ~/.claude/skills/herdr-coordinator
-ln -s ~/CodeProjects/workflow/herdr-coordinator ~/.agents/skills/herdr-coordinator
-ln -s ~/CodeProjects/workflow/neon ~/.agents/skills/neon
-ln -s ~/.agents/skills/neon ~/.claude/skills/neon
+cp -R ~/CodeProjects/workflow/herdr-coordinator ~/.claude/skills/herdr-coordinator
+cp -R ~/CodeProjects/workflow/herdr-coordinator ~/.agents/skills/herdr-coordinator
+cp -R ~/CodeProjects/workflow/neon ~/.agents/skills/neon
+cp -R ~/CodeProjects/workflow/neon ~/.claude/skills/neon
 
-# 2. Link the stage context guard & scope plan guard hooks
+# 2. Copy the stage context guard & scope plan guard hooks
 mkdir -p ~/.claude/hooks ~/.claude/logs
-ln -s ~/CodeProjects/workflow/hooks/stage_context_guard.py ~/.claude/hooks/stage_context_guard.py
-ln -s ~/CodeProjects/workflow/hooks/scope_plan_guard.py ~/.claude/hooks/scope_plan_guard.py
+cp ~/CodeProjects/workflow/hooks/stage_context_guard.py ~/.claude/hooks/stage_context_guard.py
+cp ~/CodeProjects/workflow/hooks/scope_plan_guard.py ~/.claude/hooks/scope_plan_guard.py
 
-# 3. Link worktree cleanup and create your config
+# 3. Copy worktree cleanup and create your config
 mkdir -p ~/.claude/scripts ~/.claude/worktree-sweep
-ln -s ~/CodeProjects/workflow/worktree-cleanup ~/.claude/scripts/worktree-sweep
+cp -R ~/CodeProjects/workflow/worktree-cleanup ~/.claude/scripts/worktree-sweep
 cp ~/.claude/scripts/worktree-sweep/config.example.json ~/.claude/worktree-sweep/config.json
 ```
 
@@ -93,19 +93,50 @@ cp ~/.claude/scripts/worktree-sweep/config.example.json ~/.claude/worktree-sweep
 git clone https://github.com/Drewx-Design/workflow.git "$HOME/CodeProjects/workflow"
 
 New-Item -ItemType Directory -Force -Path "$HOME/.claude/skills", "$HOME/.agents/skills", "$HOME/.claude/hooks", "$HOME/.claude/logs", "$HOME/.claude/scripts", "$HOME/.claude/worktree-sweep" | Out-Null
-New-Item -ItemType Junction -Path "$HOME/.claude/skills/herdr-coordinator" -Target "$HOME/CodeProjects/workflow/herdr-coordinator"
-New-Item -ItemType Junction -Path "$HOME/.agents/skills/herdr-coordinator" -Target "$HOME/CodeProjects/workflow/herdr-coordinator"
-New-Item -ItemType Junction -Path "$HOME/.agents/skills/neon" -Target "$HOME/CodeProjects/workflow/neon"
-New-Item -ItemType Junction -Path "$HOME/.claude/skills/neon" -Target "$HOME/.agents/skills/neon"
+Copy-Item -Recurse "$HOME/CodeProjects/workflow/herdr-coordinator" "$HOME/.claude/skills/herdr-coordinator"
+Copy-Item -Recurse "$HOME/CodeProjects/workflow/herdr-coordinator" "$HOME/.agents/skills/herdr-coordinator"
+Copy-Item -Recurse "$HOME/CodeProjects/workflow/neon" "$HOME/.agents/skills/neon"
+Copy-Item -Recurse "$HOME/CodeProjects/workflow/neon" "$HOME/.claude/skills/neon"
 Copy-Item "$HOME/CodeProjects/workflow/hooks/stage_context_guard.py" "$HOME/.claude/hooks/stage_context_guard.py"
 Copy-Item "$HOME/CodeProjects/workflow/hooks/scope_plan_guard.py" "$HOME/.claude/hooks/scope_plan_guard.py"
-New-Item -ItemType Junction -Path "$HOME/.claude/scripts/worktree-sweep" -Target "$HOME/CodeProjects/workflow/worktree-cleanup"
+Copy-Item -Recurse "$HOME/CodeProjects/workflow/worktree-cleanup" "$HOME/.claude/scripts/worktree-sweep"
 Copy-Item "$HOME/CodeProjects/workflow/worktree-cleanup/config.example.json" "$HOME/.claude/worktree-sweep/config.json"
 ```
 
 ### Step 3 — Allow coordinator commands, wire hooks & verify tests
 1. **Claude Code permissions** (`/permissions` → Allow): add `Bash(python3 *herdr_coord.py*)` (macOS) or `PowerShell(python *herdr_coord.py*)` / `Bash(python *herdr_coord.py*)` (Windows).
-2. **Wire the two guard hooks in `~/.claude/settings.json`**: copy the `"hooks"` snippet from [hooks/README.md](../hooks/README.md#wire-into-claudesettingsjson).
+2. **Wire the two guard hooks in `~/.claude/settings.json`** — merge this `"hooks"` block into `~/.claude/settings.json` (on Windows, use `python -X utf8` and full paths like `C:/Users/<you>/.claude/hooks/...`):
+   ```json
+   {
+     "hooks": {
+       "PreToolUse": [
+         {
+           "matcher": "Skill",
+           "hooks": [
+             {
+               "type": "command",
+               "command": "python3 -X utf8 ~/.claude/hooks/stage_context_guard.py"
+             },
+             {
+               "type": "command",
+               "command": "python3 -X utf8 ~/.claude/hooks/scope_plan_guard.py"
+             }
+           ]
+         }
+       ],
+       "UserPromptExpansion": [
+         {
+           "hooks": [
+             {
+               "type": "command",
+               "command": "python3 -X utf8 ~/.claude/hooks/stage_context_guard.py"
+             }
+           ]
+         }
+       ]
+     }
+   }
+   ```
 3. **Edit `~/.claude/worktree-sweep/config.json`**: set `"roots"` to the directories holding your Git repos (e.g., `["~/CodeProjects"]`) and remove any paths that don't exist on your machine.
 4. **Optional Herdr Insight panel (macOS/Linux):**
    ```bash
@@ -126,7 +157,10 @@ Copy-Item "$HOME/CodeProjects/workflow/worktree-cleanup/config.example.json" "$H
 
 ### Step 4 — Install your global operating instructions
 Copy [starter-instructions.md](starter-instructions.md) into:
-- `~/.claude/CLAUDE.md` (read by every Claude Code worker session)
+- `~/.claude/CLAUDE.md` (read by every Claude Code worker session — if you already have one, merge the sections you want instead of overwriting):
+  ```bash
+  cp ~/CodeProjects/workflow/compound-engineering/starter-instructions.md ~/.claude/CLAUDE.md
+  ```
 - Your Antigravity / Neon global rules (or repository `AGENTS.md`)
 
 Adjust the wording to match your own preferences — keep rules short and give each rule **one home**.
