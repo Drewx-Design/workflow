@@ -14,7 +14,7 @@ import repo_root
 
 class RepoFixture(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir()))
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.base = self.root / "state"
@@ -85,7 +85,7 @@ class RepoRootTests(RepoFixture):
         second = self.make_repo("two/repo")
         self.assertNotEqual(repo_root.state_root(first), repo_root.state_root(second))
 
-    @unittest.skipUnless(os.name == "nt", "Windows paths are case insensitive")
+    @unittest.skipUnless(sys.platform == "win32", "Windows paths are case insensitive")
     def test_different_letter_case_resolves_to_one_root(self):
         repo = self.make_repo("MixedCase")
         upper = repo_root.resolve_repo(str(repo).upper())
@@ -99,7 +99,7 @@ class RepoRootTests(RepoFixture):
             self.assertEqual(repo_root.normalize("alias"), os.path.normcase(canonical))
             realpath.assert_called_once_with("alias")
 
-    @unittest.skipUnless(os.name == "nt", "Windows short paths")
+    @unittest.skipUnless(sys.platform == "win32", "Windows short paths")
     def test_windows_short_path_has_the_same_root(self):
         import ctypes
         repo = self.make_repo("Long Repository Folder Name")
@@ -113,11 +113,27 @@ class RepoRootTests(RepoFixture):
         repo = self.root / "repo"
         explicit = self.root / "explicit"
         self.assertEqual(repo_root.state_root(repo, explicit).parent, explicit / "repos")
+        if sys.platform != "win32":
+            self.enterContext(mock.patch.object(repo_root.oscompat, "default_state_base", return_value=self.root / "local"))
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.root / "local")}):
             os.environ.pop("HERDR_COORD_BASE")
             self.assertEqual(repo_root.state_root(repo).parent,
                              self.root / "local" / "herdr-coordinator" / "repos")
         self.assertFalse(self.base.exists())
+
+
+class BriefPathTests(unittest.TestCase):
+    def test_brief_lives_in_the_state_roots_briefs_folder(self):
+        home = Path("/state/repos/example-repo-1234abcd")
+        self.assertEqual(repo_root.brief_path(home, "c2-workflow"), home / "briefs" / "c2-workflow.md")
+
+    def test_lane_name_cannot_leave_the_briefs_folder(self):
+        home = Path("/state/repos/example-repo-1234abcd")
+        for lane in ("../escape", "a/b", "a\\b", "..", ""):
+            with self.subTest(lane=lane):
+                path = repo_root.brief_path(home, lane)
+                self.assertEqual(path.parent, home / "briefs")
+                self.assertNotIn("..", path.name)
 
 
 if __name__ == "__main__":

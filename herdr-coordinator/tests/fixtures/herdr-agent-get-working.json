@@ -1,0 +1,27 @@
+{
+ "id": "cli:agent:get",
+ "result": {
+  "agent": {
+   "agent": "claude",
+   "agent_session": {
+    "agent": "claude",
+    "kind": "id",
+    "source": "herdr:claude",
+    "value": "<session-id>"
+   },
+   "agent_status": "working",
+   "cwd": "<cwd>",
+   "focused": true,
+   "name": "u1probe",
+   "pane_id": "w1H:p1",
+   "revision": 4,
+   "state_change_seq": 3224,
+   "tab_id": "w1H:t1",
+   "terminal_id": "term_660928230941944",
+   "terminal_title": "\u2733 Claude Code",
+   "terminal_title_stripped": "Claude Code",
+   "workspace_id": "w1H"
+  },
+  "type": "agent_info"
+ }
+}

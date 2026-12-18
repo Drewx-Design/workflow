@@ -1,0 +1,21 @@
+     still pending with Drew); use the smallest seeded documents and org that still exercise each journey; set a per-run AI cost target (aim under about $1, measured in the plan from a real run) and have a run report its cost; retry a single model-flake
+     step once before failing. No quality grading here; that stays with the existing eval work.
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Journeys
+
+  │ #3811: which journeys belong in the first 'must work' scenario set? (Drew reviews the final list; a few dozen scenarios at most.)
+    1. [ ] Sign up + onboarding
+           A new account signs up, creates its org and gets through onboarding to the dashboard.
+    2. [ ] Upload + vault
+           Upload a small document; facts are extracted into the vault and the user can verify one.
+    3. [ ] Grant start to export
+           Start a grant through the Apply/Skip screen, draft, run checks, mark complete and download the export.
+    4. [ ] Tenant + permission walls
+           A second org cannot see or reach the first org's vault, grant or files by URL or API; a signed-out visitor is sent to sign-in.
+    5. [✔] Coordinator answering on Drew's standing rule: all four journeys go in the first set: sign up and onboarding, upload and vault, grant start to export, and tenant and permission walls (the product's spine plus its one irreversible risk,
+           cross-org leaks). One or two scenarios per journey to start, so the first set is small and stable. Drew reviews the final list in the requirements plan.
+  ❯    Submit
+
+  ↑/↓ to navigate · enter to confirm · esc to cancel
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── C11-D Nothing independent of the ─

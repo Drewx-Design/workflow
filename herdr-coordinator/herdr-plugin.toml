@@ -1,0 +1,14 @@
+id = "drewx.herdr-coordinator"
+name = "herdr coordinator"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "Insight panel for a herdr coordinator lane: what its sub-sessions need from you."
+platforms = ["linux", "macos"]
+
+# One coordinator lane's sub-sessions, as a right-hand split in that coordinator's tab.
+# The coordinator skill opens it at session start (SKILL.md, "Start of every session").
+[[panes]]
+id = "insight"
+title = "Insight"
+placement = "split"
+command = ["python3", "scripts/insight_panel.py"]

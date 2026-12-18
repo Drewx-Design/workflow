@@ -8,13 +8,13 @@ from contextlib import contextmanager, redirect_stdout
 import io
 import hashlib
 import json
-import msvcrt
 import os
 import shutil
 import unittest
 from unittest import mock
 
 import herdr_coord
+import oscompat
 import registry
 import repo_root
 from test_repo_root import RepoFixture
@@ -42,10 +42,10 @@ class RetireLegacyTests(RepoFixture):
         code, output = self.cli("retire-legacy", *argv)
         return code, json.loads(output)
 
-    def worker(self, state, issue=21, name="taste-swipe-21"):
+    def worker(self, state, issue=21, name="example-app-21"):
         return {"state": state, "issue": issue, "agent_name": name,
-                "repo_path": r"c:\users\user\codeprojects\taste-swipe",
-                "worktree_path": r"c:\users\user\codeprojects\taste-swipe-worktrees\issue-21"}
+                "repo_path": r"c:\users\example-user\codeprojects\example-app",
+                "worktree_path": r"c:\users\example-user\codeprojects\example-app-worktrees\issue-21"}
 
     def layout(self, *, workers=None, queue=None, events=(), version=1):
         self.base.mkdir(parents=True, exist_ok=True)
@@ -74,12 +74,12 @@ class RetireLegacyTests(RepoFixture):
     @contextmanager
     def held_watcher(self):
         with (self.base / "watcher.lock").open("r+b") as handle:
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            oscompat.lock_byte(handle.fileno())
             try:
                 yield
             finally:
                 handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                oscompat.unlock_byte(handle.fileno())
 
     def transaction(self):
         # Valid committed intent would overwrite the registry if recovery ran.
@@ -290,9 +290,9 @@ class RetireLegacyTests(RepoFixture):
 
     def test_live_shape_requires_abandon_then_repository_status_works(self):
         lost = self.worker("lost")
-        workers = {r"c:\users\user\codeprojects\norm#148": self.worker("cleaned", 148, "norm-148"),
-                   r"c:\users\user\codeprojects\norm#143": self.worker("cleaned", 143, "norm-143"),
-                   r"c:\users\user\codeprojects\taste-swipe#21": lost}
+        workers = {r"c:\users\example-user\codeprojects\norm#148": self.worker("cleaned", 148, "norm-148"),
+                   r"c:\users\example-user\codeprojects\norm#143": self.worker("cleaned", 143, "norm-143"),
+                   r"c:\users\example-user\codeprojects\example-app#21": lost}
         self.layout(workers=workers, events=range(1, 72))
         before = self.snapshot()
         code, result = self.retire()
@@ -523,7 +523,7 @@ class RetireLegacyTests(RepoFixture):
         self.assertEqual(code, 0, output)
         lines = [line for line in output.splitlines() if line.startswith("#")]
         self.assertEqual(len(lines), 2, output)
-        self.assertTrue(all(line.endswith("\tlane=main") for line in lines), output)
+        self.assertTrue(all("\tlane=main\t" in line for line in lines), output)
         self.assertIn("lane: main\t", output)
         self.assertEqual(self.snapshot(), before)
 

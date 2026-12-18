@@ -55,7 +55,7 @@ def error(code):
     reply({"error": {"code": code, "message": code}})
 
 def label_path(workspace_id):
-    return root / f"label-{workspace_id}.json"
+    return root / f"label-{workspace_id.replace(':', '-')}.json"
 
 def worker_named(name):
     return next(worker for worker in registry.load()["workers"].values() if worker.get("agent_name") == name)
@@ -100,6 +100,13 @@ if args[:2] in (["tab", "get"], ["pane", "get"], ["tab", "list"], ["pane", "list
         response["result"][entity + "s"] = list(records.values())
     else:
         response = copy.deepcopy(data[entity])
+        if entity == "tab" and args[2] not in records:
+            worker = next(worker for worker in registry.load()["workers"].values()
+                          if worker.get("tab_id") == args[2])
+            record = copy.deepcopy(data["tab"]["result"]["tab"])
+            record.update(tab_id=args[2], workspace_id=worker["workspace_id"],
+                          label=json.loads(label_path(args[2]).read_text(encoding="utf-8")))
+            records[args[2]] = record
         response["result"][entity] = records[args[2]]
     reply(response)
 if args[:2] == ["workspace", "get"]:
@@ -112,9 +119,13 @@ if args[:2] == ["workspace", "get"]:
         worker = next(worker for worker in registry.load()["workers"].values()
                       if worker.get("workspace_id") == workspace_id)
         lane = worker.get("lane", "main")
-        label = "boon-town" + (" " + lane if lane != "main" else "") + f" #{worker['issue']}"
+        label = "example-repo" + (" " + lane if lane != "main" else "") + f" #{worker['issue']}"
     workspace.update(workspace_id=workspace_id, label=label)
     workspace["worktree"].update(repo_root=os.environ["HERDR_COORD_REPO"], checkout_path=os.environ["HERDR_COORD_REPO"])
+    if workspace_id not in data["workspaces"]:
+        worker = next(worker for worker in registry.load()["workers"].values()
+                      if worker.get("workspace_id") == workspace_id)
+        workspace["worktree"].update(checkout_path=worker["worktree_path"], is_linked_worktree=True)
     reply(response)
 if args == ["workspace", "list"]:
     response = copy.deepcopy(data["listing"])
@@ -122,7 +133,7 @@ if args == ["workspace", "list"]:
     response["result"]["workspaces"] = [dict(template, workspace_id=key, label=value)
                                           for key, value in data["workspaces"].items()]
     reply(response)
-if args[:2] == ["workspace", "rename"]:
+if args[:2] in (["workspace", "rename"], ["tab", "rename"]):
     label_path(args[2]).write_text(json.dumps(args[3]), encoding="utf-8")
     reply({"result": {}})
 if args[:2] == ["worktree", "open"]:
@@ -137,9 +148,20 @@ if args[:2] == ["worktree", "open"]:
     reply({"result": {"workspace": {"workspace_id": workspace_id, "worktree": {"checkout_path": str(path)}},
                       "tab": {"tab_id": f"tab-{worker['issue']}"},
                       "root_pane": {"pane_id": f"pane-{worker['issue']}"}}})
+if args[:2] == ["tab", "create"]:
+    doc = registry.load()
+    assert sum(worker["state"] in {"starting", "running"} for worker in doc["workers"].values()) <= doc["config"]["cap"]
+    workspace_id = args[args.index("--workspace") + 1]
+    path = Path(args[args.index("--cwd") + 1])
+    assert path.is_relative_to(root) and path.is_dir(), path
+    worker = next(worker for worker in doc["workers"].values() if worker.get("worktree_path") == str(path))
+    tab_id = f"{workspace_id}:t{worker['issue']}"
+    label_path(tab_id).write_text(json.dumps(args[args.index("--label") + 1]), encoding="utf-8")
+    reply({"result": {"tab": {"tab_id": tab_id},
+                      "root_pane": {"pane_id": f"{workspace_id}:p{worker['issue']}"}}})
 if args[:2] == ["pane", "process-info"]:
     reply({"result": {"process_info": {"pane_id": args[2], "foreground_processes": [{"name": "claude.exe", "pid": data["worker_pid"]}]}}})
-if args[:2] in (["workspace", "close"], ["agent", "start"]):
+if args[:2] in (["workspace", "close"], ["pane", "close"], ["agent", "start"]):
     reply({"result": {}})
 if args[:2] == ["agent", "get"]:
     worker = worker_named(args[2])
@@ -148,6 +170,8 @@ if args[:2] == ["agent", "get"]:
     response = copy.deepcopy(data["agent"])
     response["result"]["agent"].update(name=args[2], cwd=worker["worktree_path"], workspace_id=worker["workspace_id"], pane_id=worker["pane_id"],
                                        agent_session={"value": f"session-{worker['issue']}"})
+    if worker.get("tab_id"):
+        response["result"]["agent"]["tab_id"] = worker["tab_id"]
     reply(response)
 if args[:2] == ["agent", "prompt"]:
     worker = worker_named(args[2])
@@ -212,11 +236,11 @@ update(lambda doc: doc["config"].update(cap=99))
 
 class LanesIntegrationTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir()))
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.home = self.root / "state"
-        self.repo = self.root / "boon-town"
+        self.repo = self.root / "example-repo"
         self.repo.mkdir()
         self.profile = self.root / "profile"
         self.profile.mkdir()
@@ -237,7 +261,7 @@ class LanesIntegrationTests(unittest.TestCase):
             **{entity + "s": json.loads((FIXTURES / f"herdr-{entity}-list-global.json").read_text(encoding="utf-8"))
                for entity in ("tab", "pane")},
             "agent": json.loads((FIXTURES / "herdr-agent-get-idle.json").read_text(encoding="utf-8")),
-            "workspaces": {"w-main": "boon-town", "w-seo": "boon-town seo"},
+            "workspaces": {"w-main": "example-repo", "w-seo": "example-repo seo"},
             "mode": next(record for record in records if record.get("type") == "permission-mode"),
             "command": next(record for record in records if record.get("type") == "user"
                             and isinstance(record.get("message", {}).get("content"), str)
@@ -248,8 +272,9 @@ class LanesIntegrationTests(unittest.TestCase):
         self.env = os.environ.copy()
         self.env.update({
             "HERDR_COORD_HOME": str(self.home), "HERDR_COORD_REPO": str(self.repo),
-            "USERPROFILE": str(self.profile), "PYTHONUNBUFFERED": "1",
+            "USERPROFILE": str(self.profile), "HOME": str(self.profile), "PYTHONUNBUFFERED": "1",
             "LOCALAPPDATA": str(self.root / "local"),
+            "HERDR_COORD_BASE": str(self.root / "local" / "herdr-coordinator"),
             **{f"HERDR_COORD_{name.upper()}": json.dumps(prefix + [name]) for name in ("herdr", "git", "gh")},
         })
         for key in ("HERDR_WORKSPACE_ID", "HERDR_TAB_ID", "HERDR_PANE_ID"):
@@ -272,7 +297,7 @@ class LanesIntegrationTests(unittest.TestCase):
         if "coordinators" not in self.data:
             self.data.update(coordinators=[], workspaces={})
         self.data["coordinators"].append(caller)
-        self.data["workspaces"][workspace_id] = "boon-town"
+        self.data["workspaces"][workspace_id] = "example-repo"
         self.responses.write_text(json.dumps(self.data), encoding="utf-8")
         return caller
 
@@ -377,8 +402,10 @@ class LanesIntegrationTests(unittest.TestCase):
         for issue, (lane, caller) in enumerate(callers.items(), 201):
             result = json.loads(self.cli("start", self.repo, issue, caller=caller))
             self.assertEqual(result["state"], "running", result)
-            label = ("boon-town" if lane == "main" else lane) + f" #{issue} Issue {issue}"
-            self.assertEqual(json.loads((self.root / f"label-workspace-{issue}.json").read_text(encoding="utf-8")),
+            # A tab in the coordinator's space: its label, then short; each lane starts at A.
+            label = f"{'example-repo' if lane == 'main' else 'seo'}-A #{issue} issue {issue}"
+            self.assertEqual(result["workspace_id"], caller["workspace_id"])
+            self.assertEqual(json.loads((self.root / f"label-{result['tab_id'].replace(':', '-')}.json").read_text(encoding="utf-8")),
                              label)
         workers = {worker["lane"]: worker for worker in registry.load()["workers"].values()}
         self.assertEqual({lane: worker["issue"] for lane, worker in workers.items()}, {"main": 201, "seo": 202})
@@ -485,7 +512,7 @@ class LanesIntegrationTests(unittest.TestCase):
         seqs = [registry.append_event("worker_state", {"worker_id": worker["worker_id"], "index": index})
                 for index in range(3)]
         old = registry.load()
-        old.update(version=2, workspace_bindings={"w1": {"lane": "main", "label_seen": "boon-town"}})
+        old.update(version=2, workspace_bindings={"w1": {"lane": "main", "label_seen": "example-repo"}})
         old.pop("tab_bindings")
         old["lanes"]["main"]["bound_before"] = True
         registry.save(old)
@@ -569,7 +596,9 @@ class LanesIntegrationTests(unittest.TestCase):
         self.assertEqual(len(registry.load()["workers"]), 1)
         calls = [json.loads(path.read_text(encoding="utf-8")) for path in self.root.glob("call-*.json")]
         self.assertEqual(sum(call[:3] == ["git", "worktree", "add"] for call in calls), 1)
-        self.assertEqual(sum(call[:3] == ["herdr", "worktree", "open"] for call in calls), 1)
+        self.assertEqual(sum(call[:3] == ["herdr", "worktree", "open"] for call in calls), 0)
+        self.assertEqual(sum(call[:3] == ["herdr", "tab", "create"] for call in calls), 1)
+        self.assertEqual(worker["workspace_id"], f"w-{worker['lane']}")
 
     def test_relays_handoff_and_bare_cleanup_follow_lane_ownership(self):
         self.bind_lanes()
@@ -599,7 +628,7 @@ class LanesIntegrationTests(unittest.TestCase):
         self.assertEqual(handoff["payload"]["state_token"], "handoff-token")
         self.assertEqual(next(event for event in events if event["seq"] == before)["lanes"], ["main"])
         self.assertEqual(next(event for event in events if event["seq"] == after)["lanes"], ["seo"])
-        self.assertEqual(json.loads((self.root / "label-workspace-11.json").read_text(encoding="utf-8")), "seo #11")
+        self.assertEqual(json.loads((self.root / "label-workspace-11.json").read_text(encoding="utf-8")), "seo-A #11")
         refused = json.loads(self.cli("relay", "worker-11", "old owner", "--token", "handoff-token", lane="main", code=1))
         self.assertIn("lane seo", refused["detail"])
         reply = json.loads(self.cli("relay", "worker-11", "new owner", "--token", "handoff-token", lane="seo"))
@@ -618,7 +647,7 @@ class LanesIntegrationTests(unittest.TestCase):
         self.assertEqual({item["issue"] for item in cleaned["results"] if item["cleaned"]}, {11, 12})
 
     def legacy_state(self):
-        # Synthetic pre-lanes boon-town shape; no live coordinator state is read.
+        # Synthetic pre-lanes example-repo shape; no live coordinator state is read.
         workers = [self.worker(2458, state="question", question_text="Pick a policy"),
                    self.worker(2394, state="done", final_message="Work complete")]
         doc = registry.load()

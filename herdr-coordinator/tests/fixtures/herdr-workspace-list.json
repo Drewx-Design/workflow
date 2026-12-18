@@ -7,17 +7,17 @@
     "active_tab_id": "w1:t8S",
     "agent_status": "working",
     "focused": false,
-    "label": "boon-town",
+    "label": "example-repo",
     "number": 1,
     "pane_count": 12,
     "tab_count": 12,
     "workspace_id": "w1",
     "worktree": {
-     "checkout_path": "C:\\Users\\user\\CodeProjects\\boon-town",
+     "checkout_path": "C:\\Users\\example-user\\CodeProjects\\example-repo",
      "is_linked_worktree": false,
-     "repo_key": "\\\\?\\C:\\Users\\user\\CodeProjects\\boon-town\\.git",
-     "repo_name": "boon-town",
-     "repo_root": "C:\\Users\\user\\CodeProjects\\boon-town"
+     "repo_key": "\\\\?\\C:\\Users\\example-user\\CodeProjects\\example-repo\\.git",
+     "repo_name": "example-repo",
+     "repo_root": "C:\\Users\\example-user\\CodeProjects\\example-repo"
     }
    },
    {
@@ -30,11 +30,11 @@
     "tab_count": 8,
     "workspace_id": "w2",
     "worktree": {
-     "checkout_path": "C:/Users/user/CodeProjects/norm",
+     "checkout_path": "C:/Users/example-user/CodeProjects/norm",
      "is_linked_worktree": false,
-     "repo_key": "\\\\?\\C:\\Users\\user\\CodeProjects\\norm\\.git",
+     "repo_key": "\\\\?\\C:\\Users\\example-user\\CodeProjects\\norm\\.git",
      "repo_name": "norm",
-     "repo_root": "C:/Users/user/CodeProjects/norm"
+     "repo_root": "C:/Users/example-user/CodeProjects/norm"
     }
    },
    {
@@ -47,11 +47,11 @@
     "tab_count": 1,
     "workspace_id": "w23",
     "worktree": {
-     "checkout_path": "C:\\Users\\user\\CodeProjects\\norm-wt-issue-339",
+     "checkout_path": "C:\\Users\\example-user\\CodeProjects\\norm-wt-issue-339",
      "is_linked_worktree": true,
-     "repo_key": "\\\\?\\C:\\Users\\user\\CodeProjects\\norm\\.git",
+     "repo_key": "\\\\?\\C:\\Users\\example-user\\CodeProjects\\norm\\.git",
      "repo_name": "norm",
-     "repo_root": "C:\\Users\\user\\CodeProjects\\norm"
+     "repo_root": "C:\\Users\\example-user\\CodeProjects\\norm"
     }
    }
   ]

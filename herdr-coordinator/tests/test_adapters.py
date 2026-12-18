@@ -42,7 +42,7 @@ else:
 
 class AdapterTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir()))
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
         self.fake = self.home / "fake command.py"
@@ -60,9 +60,10 @@ class AdapterTests(unittest.TestCase):
     def mode(self, mode):
         os.environ["HERDR_COORD_HERDR"] = json.dumps([sys.executable, str(self.fake), mode])
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows CREATE_NO_WINDOW flag")
     def test_children_never_open_a_console_window(self):
         # The detached watcher has no console; a child without CREATE_NO_WINDOW
-        # flashes a terminal window on the user's screen for every call.
+        # flashes a terminal window on Drew's screen for every call.
         with mock.patch("adapters.subprocess.run", wraps=adapters.subprocess.run) as spy:
             adapters.herdr("workspace", "list")
         self.assertEqual(spy.call_args.kwargs.get("creationflags"), adapters.subprocess.CREATE_NO_WINDOW)
@@ -182,6 +183,27 @@ class AdapterTests(unittest.TestCase):
                 os.environ["HERDR_COORD_HERDR"] = override
                 with self.assertRaises(ValueError):
                     adapters.herdr("workspace", "list")
+
+
+class InstallPackagesTests(unittest.TestCase):
+    def test_starts_npm_ci_only_in_an_uninstalled_npm_tree(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tree, logs = Path(temp) / "tree", Path(temp) / "logs"
+            tree.mkdir()
+            with mock.patch.object(adapters.shutil, "which", return_value="/bin/npm"), \
+                    mock.patch.object(adapters.subprocess, "Popen") as popen:
+                self.assertFalse(adapters.install_packages(tree, logs))  # no package-lock.json
+                (tree / "package-lock.json").write_text("{}", encoding="utf-8")
+                self.assertTrue(adapters.install_packages(tree, logs))
+                (tree / "node_modules").mkdir()
+                (tree / "node_modules" / ".package-lock.json").write_text("{}", encoding="utf-8")
+                self.assertFalse(adapters.install_packages(tree, logs))  # already installed
+            self.assertEqual(popen.call_count, 1)
+            self.assertEqual(popen.call_args.args[0], ["/bin/npm", "ci", "--no-audit", "--no-fund"])
+            self.assertEqual(popen.call_args.kwargs["cwd"], tree)
+            self.assertTrue((logs / "tree.log").is_file())
+            with mock.patch.object(adapters.Path, "exists", side_effect=PermissionError("denied")):
+                self.assertFalse(adapters.install_packages(tree, logs))  # never raises into a start
 
 
 if __name__ == "__main__":

@@ -1,37 +1,118 @@
-# Worktree cleanup
+# Worktree cleanup (`worktree-sweep`)
 
-**Earlier implementation.** This folder keeps the design notes for my previous cleanup tool; its source is private. I have since replaced the storage-manager workflow with a machine-wide sweep. Read [the current approach](CURRENT.md) for owner records, explicit completion marks, and recovery before removal. The replacement's source is private too; the walkthrough below describes the earlier tool.
+A zero-dependency, cross-platform (**macOS and Windows**) Node.js tool that discovers Git worktrees across configured roots, clears rebuildable caches (`node_modules`, `.next`) on idle trees, salvages dirty/abandoned work onto local `salvage/` branches before removing checkouts, and deletes verified clean, merged worktrees while retaining their branches.
 
-Parallel agent work leaves branches, linked worktrees, and unfinished files behind. I use this tool to inspect that work before deciding what can be removed. A quiet directory alone does not establish that its work is finished or recoverable.
+Pairs directly with [herdr-coordinator](../herdr-coordinator/README.md) (which calls `mark-done.mjs` and `record-hook.mjs`), or runs standalone on any multi-worktree Git workflow.
 
-The tool checks repository identity, Git state, process and session activity, leases, links, and recovery evidence. Eligible dirty work can take a rescue or archive path. Unknown state is held for inspection. Removal rechecks its evidence immediately before acting.
+## Quickstart (copy & use)
 
-## Worked example
+Requirements: **Node.js 20+**, `git`, and (optional, for PR-status checks) authenticated `gh`. **Zero npm dependencies.**
 
-Constructed illustration based on the policy tests, not a report of a live removal.
+### 1. Copy or link the scripts
 
-| Observation | Decision | Outcome |
+**macOS / Linux:**
+```bash
+git clone https://github.com/Drewx-Design/workflow.git ~/CodeProjects/workflow
+mkdir -p ~/.claude/scripts ~/.claude/worktree-sweep
+ln -s ~/CodeProjects/workflow/worktree-cleanup ~/.claude/scripts/worktree-sweep
+cp ~/.claude/scripts/worktree-sweep/config.example.json ~/.claude/worktree-sweep/config.json
+```
+
+**Windows (PowerShell):**
+```powershell
+git clone https://github.com/Drewx-Design/workflow.git "$HOME/CodeProjects/workflow"
+New-Item -ItemType Directory -Force -Path "$HOME/.claude/scripts", "$HOME/.claude/worktree-sweep" | Out-Null
+New-Item -ItemType Junction -Path "$HOME/.claude/scripts/worktree-sweep" -Target "$HOME/CodeProjects/workflow/worktree-cleanup"
+Copy-Item "$HOME/.claude/scripts/worktree-sweep/config.example.json" "$HOME/.claude/worktree-sweep/config.json"
+```
+
+### 2. Edit `~/.claude/worktree-sweep/config.json`
+
+Keep only `roots` that actually exist on your machine (a missing configured root fails discovery closed and holds worktrees):
+
+```json
+{
+  "roots": ["~/CodeProjects"],
+  "protected": [],
+  "idleDays": 14,
+  "abandonDays": 14,
+  "transcriptHours": 72,
+  "doneQuietHours": 2,
+  "jobLogMinutes": 60
+}
+```
+
+### 3. Dry run first, then apply
+
+```bash
+# Dry run (read-only; writes markdown report beside config.json)
+node ~/.claude/scripts/worktree-sweep/sweep.mjs --config ~/.claude/worktree-sweep/config.json
+
+# Apply removals, cache clearing, salvage, and stale-registration pruning
+node ~/.claude/scripts/worktree-sweep/sweep.mjs --config ~/.claude/worktree-sweep/config.json --apply --prune
+```
+
+### 4. Mark a finished worktree done (optional)
+
+Instead of deleting a worktree by hand, mark it done so the next sweep salvages any leftovers and removes it once quiet for `doneQuietHours` (default 2 hours):
+
+```bash
+node ~/.claude/scripts/worktree-sweep/mark-done.mjs /path/to/worktree --note "PR merged"
+```
+
+### 5. Schedule nightly runs (optional)
+
+- **macOS:** edit `YOUR_USERNAME` in [schedule/com.user.worktree-sweep.plist](schedule/com.user.worktree-sweep.plist), copy it to `~/Library/LaunchAgents/`, and run:
+  ```bash
+  launchctl load -w ~/Library/LaunchAgents/com.user.worktree-sweep.plist
+  ```
+- **Windows:** run `powershell -File schedule/install-windows.ps1` (registers a 03:30 daily task without running it immediately).
+
+### 6. Run the test suite
+
+```bash
+cd ~/.claude/scripts/worktree-sweep
+node --test test/*.test.mjs
+```
+
+## Configuration keys
+
+| Key | Meaning | Default |
 | --- | --- | --- |
-| A linked worktree has an untracked source file; the required idle evidence is unknown. | Hold it with the `leftovers` reason. | The worktree stays in place. |
-| A different tree contains staged changes, satisfies the other checks, and has affirmative idle evidence. | Choose the archive path. | Preservation must complete and pass the removal checks before deletion can proceed. |
-| That otherwise archivable tree has a dangling junction or a self-link. | Hold it. | Idle evidence does not override an unsafe link. |
+| `roots` | Directories searched (depth 3) for Git repositories and incoming symlinks/junctions | Required |
+| `protected` | Paths never cleared or removed | `[]` |
+| `idleDays` | Days of file inactivity before clearing root `node_modules`/`.next` on a retained tree | `14` |
+| `abandonDays` | Days of file & HEAD inactivity before salvaging and removing an unmerged tree | `14` |
+| `transcriptHours` | Recent Claude/Codex transcript & regular-file activity window (hours) | `72` |
+| `doneQuietHours` | Quiet window for valid done-marked worktrees (hours) | `2` |
+| `jobLogMinutes` | Recent Codex-job log activity window (minutes) | `60` |
 
-The policy tests cover `snapshotFallback`, staged changes, and link holds. The removal implementation and its tests cover the later boundary; a plan to archive is not proof that archiving or removal succeeded.
+## Safety & salvage guarantees
 
-## Why it is built this way
+- **Unknown holds, never deletes.** Active processes (`ps`/`lsof` on macOS, CIM on Windows), recent transcripts, open PRs, Git locks, incoming symlinks/junctions, nested repositories, and configured `protected` paths all hold a worktree.
+- **Fault-isolated discovery.** A broken child `.git` or truncated JSONL transcript line warns/skips rather than holding every sibling repository hostage; a missing configured root still fails closed.
+- **Salvage-first for unfinished work.** Eligible dirty or unmerged trees commit all tracked and untracked files (plus reflog-only commits) to a local `salvage/<date>/<name>-<hash>` branch and move non-cache ignored files to `<stateDir>/salvage/<date>/files/<name>-<hash>/` before removing the checkout. Salvage branches and saved files are never deleted automatically.
+- **Re-checks at the destructive boundary.** Immediately before clearing or removing each tree, the sweep re-reads live processes, links, Git status, HEAD, and files so a newly active tree is never touched.
 
-- **Unknown is a reason to stop.** Missing process, session, identity, or Git evidence cannot establish that a tree is safe to remove.
-- **Preserve recoverable work before removing its checkout.** Rescue, archives, and scratch snapshots serve different kinds of leftovers. Admission checks also look for material that should not be published.
-- **Check again at the destructive boundary.** A tree can change after inventory. Removal has its own checks rather than treating an earlier plan as sufficient.
+### Restoring salvaged work
 
-## What I keep manual
+Find the branch in `<stateDir>/reports/latest.md` (or `git branch --list 'salvage/*'`), then:
 
-I decide whether to commission scratch publication, install the schedule, release work explicitly, or investigate a hold. A live run can publish rescue commits and PRs and remove eligible trees; it is different from a diagnostic dry run. Recovery uses the command and evidence recorded with the archive.
+```bash
+git worktree add ../restored salvage/<date>/<name>-<hash>
+```
 
-## In use
+The salvage commit message records the original path, branch, and HEAD. Copy back any ignored files from `<stateDir>/salvage/<date>/files/<name>-<hash>/`.
 
-I used this implementation on my Windows development environment. Its reports distinguish completed removals from proposed actions and holds, and preserve recovery information where applicable. See the [usage note](../results/2026-10-27.md) for recorded outcomes from this version.
+## Layout
 
-## Explore or adapt
+| Path | Role |
+| --- | --- |
+| `sweep.mjs` | Main CLI (`--config`, `--apply`, `--prune`) |
+| `mark-done.mjs` | Records an explicit completion mark tied to the worktree's current HEAD |
+| `record-hook.mjs` | Optional Claude Code `PostToolUse` hook that records creator/purpose in `sweep-owner.json` |
+| `lib/` | `discover.mjs`, `links.mjs`, `activity.mjs`, `classify.mjs`, `salvage.mjs`, `act.mjs`, `owner.mjs`, `platform.mjs`, `report.mjs` |
+| `schedule/` | macOS `LaunchAgent` plist and Windows Task Scheduler installer |
+| `test/` | Full Node test suite (`node --test test/*.test.mjs`) |
 
-Borrow the preservation and refusal rules. The source, tests, and setup instructions are private.
+For background on how this replaced the earlier storage-manager workflow, see [CURRENT.md](CURRENT.md).

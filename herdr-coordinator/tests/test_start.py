@@ -23,6 +23,20 @@ import start
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "session-probe-full.jsonl"
+# Claude Code's folder-trust dialog as a pane shows it (reproduced by C2, 2026-12-01).
+TRUST_DIALOG_SCREEN = """\
+ Accessing workspace:
+
+ /tmp/new-repo
+
+ Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known
+ open source project, or work from your team). If not, take a moment to review what's in this folder first.
+
+ ❯ 1. Yes, I trust this folder
+   2. No, exit
+
+ Enter to confirm · Esc to cancel
+"""
 
 
 def success(data=None):
@@ -67,6 +81,7 @@ class FakeOps:
         self.escapes = []
         self.start_error = None
         self.start_errors = []
+        self.pane_screen = None  # what `pane read` returns; None fails the read
         self.prompt_error = None
         self.confirm = True
         self.drop_prompts = 0  # prompts typed before Claude takes input: no transcript at all
@@ -131,6 +146,20 @@ class FakeOps:
                             "tab": {"tab_id": f"tab-{index}"}, "root_pane": {"pane_id": f"pane-{index}"}}})
         if args == ("workspace", "list"):
             return success({"result": {"workspaces": self.workspaces}})
+        if args[:2] == ("workspace", "get"):
+            workspace = next((item for item in self.workspaces if item["workspace_id"] == args[2]), None)
+            return success({"result": {"workspace": workspace}}) if workspace else failure("workspace_not_found")
+        if args[:2] == ("tab", "create"):
+            workspace = args[args.index("--workspace") + 1]
+            index = len(self.worktrees) + 1
+            return success({"result": {"tab": {"tab_id": f"{workspace}:t{index}"},
+                                       "root_pane": {"pane_id": f"{workspace}:p{index}"}}})
+        if args[:2] in {("pane", "close"), ("workspace", "close")}:
+            return success()
+        if args[:2] == ("pane", "read"):
+            if self.pane_screen is None:
+                return failure("pane_not_found")
+            return adapters.CommandResult(True, 0, self.pane_screen, "")
         if args[:2] == ("agent", "start"):
             if re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", args[2]) is None:
                 return failure("invalid_agent_name")
@@ -205,7 +234,7 @@ class FakeOps:
 
 class StartTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir()))
         self.addCleanup(temp.cleanup)
         # Never spawn a real detached watcher from a test (test_watcher_guard covers this path).
         no_watcher = mock.patch.object(herdr_coord, "_ensure_watcher", return_value=None)
@@ -264,10 +293,16 @@ class StartTests(unittest.TestCase):
             start._create_worktree(worker, self.ops)
         self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
         self.assertIsNone(self.workers()[0]["phase"])
-        self.assertEqual([(kind, args[:2]) for kind, args, _ in self.ops.calls], [("git", ("worktree", "add"))])
+        self.assertEqual([(kind, args[:2]) for kind, args, _ in self.ops.calls], [
+            ("git", ("fetch", "origin")),
+            ("git", ("rev-parse", "--verify")),
+            ("git", ("worktree", "add")),
+        ])
 
     def test_recorded_creation_reuses_checkout_when_open_is_retried(self):
         worker = self.unstarted_worker()
+        installs = []
+        self.ops.install_packages = lambda path, log_dir: installs.append(path)
         self.ops.worktree_error = "unknown_command"
         with self.assertRaises(start.StartError):
             start._create_worktree(worker, self.ops)
@@ -278,6 +313,8 @@ class StartTests(unittest.TestCase):
         self.assertTrue(opened["worktree_created"])
         self.assertEqual(opened["workspace_id"], "workspace-1")
         self.assertEqual(sum(kind == "git" and args[:2] == ("worktree", "add") for kind, args, _ in self.ops.calls), 1)
+        # Packages install once, for the tree this start created, not again on the retried open.
+        self.assertEqual(installs, [worker["worktree_path"]])
 
     def test_restart_hands_off_recorded_worker_after_crash_without_second_spawn(self):
         worker = start._create_worktree(self.unstarted_worker(), self.ops)
@@ -302,8 +339,107 @@ class StartTests(unittest.TestCase):
         self.assertTrue(created["worktree_created"])
         self.assertEqual(created["workspace_id"], "workspace-1")
         self.assertEqual([(kind, args[:2]) for kind, args, _ in self.ops.calls], [
-            ("git", ("worktree", "add")), ("herdr", ("worktree", "open")),
+            ("git", ("fetch", "origin")),
+            ("git", ("rev-parse", "--verify")),
+            ("git", ("worktree", "add")),
+            ("herdr", ("worktree", "open")),
         ])
+
+    def bind_issue_lane(self):
+        registry.create_lane("seo")
+        registry.update(lambda doc: doc["tab_bindings"].update({
+            "w2:t1": {"lane": "main"}, "w17:t1": {"lane": "seo"},
+        }))
+        workspace = json.loads((FIXTURE.parent / "herdr-workspace-get-main.json").read_text(encoding="utf-8"))["result"]["workspace"]
+        workspace["workspace_id"] = "w17"
+        self.ops.workspaces.append(workspace)
+
+    def test_bound_issue_opens_tab_in_its_lanes_coordinator_workspace(self):
+        self.bind_issue_lane()
+        self.ops.issue(12)
+
+        worker = start.start_issues(self.repo, [12], lane="seo", tag="C2", ops=self.ops)[0]
+
+        self.assertEqual(worker["state"], "running", worker)
+        self.assertEqual((worker["workspace_id"], worker["tab_id"], worker["pane_id"]),
+                         ("w17", "w17:t2", "w17:p2"))
+        calls = [args for kind, args, _ in self.ops.calls if kind == "herdr"]
+        self.assertIn(("workspace", "get", "w17"), calls)
+        self.assertIn(("tab", "create", "--workspace", "w17", "--cwd", worker["worktree_path"],
+                       "--label", "C2-A #12 issue 12", "--no-focus"), calls)
+        self.assertFalse(any(args[:2] == ("worktree", "open") for args in calls))
+        self.assertEqual(registry.load()["workers"][worker["worker_id"]]["tab_id"], "w17:t2")
+
+    def test_bound_issue_skips_a_stale_binding_whose_space_is_gone(self):
+        self.bind_issue_lane()
+        registry.update(lambda doc: doc["tab_bindings"].update({"w9:t4": {"lane": "seo"}}))
+        doc = registry.load()
+        doc["tab_bindings"] = {"w9:t4": {"lane": "seo"}, **doc["tab_bindings"]}
+        registry.update(lambda current: current.update(tab_bindings=doc["tab_bindings"]))
+        self.ops.issue(12)
+
+        worker = start.start_issues(self.repo, [12], lane="seo", tag="C2", ops=self.ops)[0]
+
+        self.assertEqual(worker["workspace_id"], "w17")
+        calls = [args for kind, args, _ in self.ops.calls if kind == "herdr"]
+        self.assertIn(("workspace", "get", "w9"), calls)
+
+    def test_bound_issue_with_missing_coordinator_workspace_uses_worktree_open(self):
+        self.bind_issue_lane()
+        self.ops.workspaces.clear()
+        self.ops.issue(12)
+
+        worker = start.start_issues(self.repo, [12], lane="seo", tag="C2", ops=self.ops)[0]
+
+        self.assertEqual(worker["state"], "running", worker)
+        self.assertEqual((worker["workspace_id"], worker["tab_id"], worker["pane_id"]),
+                         ("workspace-1", "tab-1", "pane-1"))
+        calls = [args for kind, args, _ in self.ops.calls if kind == "herdr"]
+        self.assertIn(("workspace", "get", "w17"), calls)
+        self.assertIn(("worktree", "open", "--cwd", str(self.repo), "--path", worker["worktree_path"],
+                       "--label", "C2-A #12 Issue 12", "--no-focus"), calls)
+        self.assertFalse(any(args[:2] == ("tab", "create") for args in calls))
+
+    def test_bound_issue_from_queue_opens_in_coordinator_workspace(self):
+        self.bind_issue_lane()
+        self.ops.issue(12)
+        registry.update(lambda doc: doc["config"].update(cap=0))
+        queued = start.start_issues(self.repo, [12], lane="seo", ops=self.ops)[0]
+        self.assertEqual(queued["state"], "queued")
+        registry.update(lambda doc: doc["config"].update(cap=1))
+
+        worker = start.start_next_queued(ops=self.ops)
+
+        self.assertEqual((worker["state"], worker["lane"], worker["workspace_id"], worker["tab_id"]),
+                         ("running", "seo", "w17", "w17:t2"))
+        self.assertFalse(any(kind == "herdr" and args[:2] == ("worktree", "open")
+                             for kind, args, _ in self.ops.calls))
+
+    def test_bound_issue_restart_opens_in_coordinator_workspace(self):
+        self.bind_issue_lane()
+        self.ops.issue(12)
+        with mock.patch.object(start, "_run_worker", side_effect=lambda worker, ops: worker):
+            worker = start.start_issues(self.repo, [12], lane="seo", ops=self.ops)[0]
+        registry.update(lambda doc: doc["workers"][worker["worker_id"]].update(state="start_interrupted"))
+
+        restarted = start.restart("12", lane="seo", ops=self.ops)
+
+        self.assertEqual((restarted["state"], restarted["workspace_id"], restarted["tab_id"]),
+                         ("running", "w17", "w17:t2"))
+        self.assertFalse(any(kind == "herdr" and args[:2] == ("worktree", "open")
+                             for kind, args, _ in self.ops.calls))
+
+    def test_bound_issue_fill_opens_in_coordinator_workspace(self):
+        self.bind_issue_lane()
+        self.ops.issue(12)
+
+        worker = start.start_issues(self.repo, [12], lane="seo", entry="ce-work", fill=True, ops=self.ops)[0]
+
+        self.assertTrue(worker["fill"])
+        self.assertEqual((worker["state"], worker["workspace_id"], worker["tab_id"]),
+                         ("running", "w17", "w17:t2"))
+        self.assertFalse(any(kind == "herdr" and args[:2] == ("worktree", "open")
+                             for kind, args, _ in self.ops.calls))
 
     def test_restart_refuses_a_failed_agent_start_that_recorded_no_agent(self):
         # A timed-out agent start can leave its agent running with no name recorded.
@@ -316,6 +452,92 @@ class StartTests(unittest.TestCase):
                 start.restart("1930", ops=self.ops)
         run_worker.assert_not_called()
         self.assertEqual(registry.load(), before)
+
+    def test_restart_reopens_a_failed_agent_start_whose_agent_herdr_never_created(self):
+        # 2026-11-19: herdr refused the launch arguments (invalid_agent_argument), so the start
+        # recorded an agent name but no agent, session or transcript ever existed.
+        worker = self.unstarted_worker()
+        self.ops.git("worktree", "add", "-b", worker["branch"], worker["worktree_path"])
+        registry.update(lambda doc: doc["workers"][worker["worker_id"]].update(worktree_created=True))
+        worker = start._create_worktree(registry.load()["workers"][worker["worker_id"]], self.ops)
+        old_pane = worker["pane_id"]
+        registry.update(lambda doc: doc["workers"][worker["worker_id"]].update(
+            state="start_failed", agent_name="example-repo-1930-dead00", session_id=None,
+            reason='command_failed: {"error":{"code":"invalid_agent_argument"}}'))
+        self.ops.calls.clear()
+
+        original = self.ops.herdr
+
+        def herdr(*args, **kwargs):
+            if args[:2] == ("pane", "get") and args[2] == old_pane:
+                self.ops.calls.append(("herdr", args, kwargs))
+                return success({"result": {"pane": {"pane_id": old_pane, "cwd": worker["worktree_path"]}}})
+            return original(*args, **kwargs)
+
+        with mock.patch.object(self.ops, "herdr", side_effect=herdr):
+            restarted = start.restart("1930", ops=self.ops)
+
+        self.assertEqual((restarted["state"], restarted["phase"]), ("running", "mode_checked"))
+        self.assertNotEqual(restarted["agent_name"], "example-repo-1930-dead00")
+        calls = [args for kind, args, _ in self.ops.calls if kind == "herdr"]
+        self.assertIn(("agent", "get", "example-repo-1930-dead00"), calls)
+        # The worker is opened again (the fake reuses ids; real herdr issues fresh ones).
+        self.assertTrue(any(args[:2] in {("worktree", "open"), ("tab", "create")} for args in calls))
+        # Not its own worktree workspace in this fake, so nothing of the old location is closed.
+        self.assertFalse(any(args[:2] in {("pane", "close"), ("workspace", "close")} for args in calls))
+        self.assertFalse(any(kind == "git" and args[:2] == ("worktree", "add")
+                             for kind, args, _ in self.ops.calls))
+
+    def test_absent_agent_names_needs_a_refused_start_and_a_missing_agent(self):
+        worker = self.unstarted_worker()
+        base = dict(state="start_failed", phase="worktree", agent_name="gone-agent", session_id=None)
+        cases = (
+            ("refused, missing", 'command_failed: {"error":{"code":"invalid_agent_argument"}}',
+             failure("agent_not_found"), {"gone-agent"}),
+            ("timed out, missing", "agent start deadline expired", failure("agent_not_found"), set()),
+            ("refused, present", "command_failed: x", success({"result": {"agent": {"name": "gone-agent"}}}), set()),
+            ("refused, lookup error", "command_failed: x", failure("socket_error"), set()),
+        )
+        for label, reason, reply, expected in cases:
+            with self.subTest(label):
+                registry.update(lambda doc: doc["workers"][worker["worker_id"]].update(base, reason=reason))
+                with mock.patch.object(self.ops, "herdr", return_value=reply):
+                    self.assertEqual(start._absent_agent_names("1930", self.ops), expected)
+
+    def test_failed_start_location_close_skips_a_pane_now_elsewhere(self):
+        previous = {"workspace_id": "w9", "pane_id": "w9:p1", "worktree_path": str(self.repo) + "-wt-issue-1930"}
+        replies = {("workspace", "get"): failure("workspace_not_found"),
+                   ("pane", "get"): success({"result": {"pane": {"pane_id": "w9:p1", "cwd": str(self.repo)}}})}
+        calls = []
+
+        def herdr(*args, **kwargs):
+            calls.append(args)
+            return replies.get(args[:2], success())
+
+        with mock.patch.object(self.ops, "herdr", side_effect=herdr):
+            start._close_failed_start_location(previous, self.ops)
+        self.assertFalse(any(args[:2] in {("pane", "close"), ("workspace", "close")} for args in calls))
+
+    def test_failed_start_location_closes_only_its_own_worktree_workspace(self):
+        path = str(self.repo) + "-wt-issue-1930"
+        previous = {"workspace_id": "w9", "pane_id": "w9:p1", "worktree_path": path}
+        for label, tree, closes in (
+            ("own linked worktree", {"is_linked_worktree": True, "checkout_path": path}, True),
+            ("a coordinator space", {"is_linked_worktree": False, "checkout_path": str(self.repo)}, False),
+        ):
+            with self.subTest(label):
+                calls = []
+
+                def herdr(*args, **kwargs):
+                    calls.append(args)
+                    if args[:2] == ("workspace", "get"):
+                        return success({"result": {"workspace": {"workspace_id": "w9", "worktree": tree}}})
+                    return success()
+
+                with mock.patch.object(self.ops, "herdr", side_effect=herdr):
+                    start._close_failed_start_location(previous, self.ops)
+                self.assertEqual(("workspace", "close", "w9") in [args[:3] for args in calls], closes)
+                self.assertFalse(any(args[:2] == ("pane", "close") for args in calls))
 
     def test_restart_resumes_a_failed_start_before_any_agent_from_its_recorded_phase(self):
         for number, phase in ((1930, None),):
@@ -351,7 +573,9 @@ class StartTests(unittest.TestCase):
                 registry.update(lambda doc: doc["workers"][worker["worker_id"]].update(
                     state="start_failed", phase=phase, agent_name="existing-agent"))
                 before = registry.load()
+                # herdr still reports the agent, so it is not confirmed absent.
                 with mock.patch.object(start, "_entry_retryable", return_value=False) as retryable, \
+                        mock.patch.object(start, "_absent_agent_names", return_value=set()), \
                         mock.patch.object(start, "_run_worker") as run_worker:
                     with self.assertRaisesRegex(ValueError, "never reached its session"):
                         start.restart("1930", ops=self.ops)
@@ -359,6 +583,7 @@ class StartTests(unittest.TestCase):
                 run_worker.assert_not_called()
                 self.assertEqual(registry.load(), before)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows process identity APIs")
     def test_windows_process_identity_checks_liveness_and_creation_time(self):
         with mock.patch.object(os, "kill", side_effect=AssertionError("not a Windows liveness probe")):
             owner = start._start_owner()
@@ -448,7 +673,7 @@ class StartTests(unittest.TestCase):
                    "source": "tab label", "tab_label": "C3-data quality"}
         binding = {"lane": "seo", "controller": context["controller"], "source": "tab label",
                    "label_seen": context["tab_label"], "pane_id": context["pane_id"],
-                   "contact": "coord-a [abc123]"}
+                   "contact": "norm-98 [bcefc3]"}
         registry.update(lambda doc: doc["tab_bindings"].update({
             "other-tab": {**binding, "contact": "other-lane [123456]"}, context["tab_id"]: binding}))
         for command, argv, expected in (
@@ -461,22 +686,23 @@ class StartTests(unittest.TestCase):
                     mock.patch("sys.stdout", new_callable=io.StringIO):
                 self.assertEqual(herdr_coord.main(argv), 0)
             run.assert_called_once_with(*expected, lane="seo",
-                                        **({"tag": "C3-data quality", "contact": "coord-a [abc123]"}
+                                        **({"tag": "C3-data quality", "contact": "norm-98 [bcefc3]"}
                                            if command == "start_issues" else {}))
 
     def test_start_stores_contact_and_passes_worker_system_note(self):
         self.ops.issue(12)
         worker = start.start_issues(self.repo, [12], lane="seo", tag="C3-data quality",
-                                    contact="coord-a [abc123]", ops=self.ops)[0]
+                                    contact="norm-98 [bcefc3]", ops=self.ops)[0]
         self.assertEqual(worker["state"], "running", worker)
-        self.assertEqual(worker["coordinator_contact"], "coord-a [abc123]")
-        self.assertEqual(self.workers()[0]["coordinator_contact"], "coord-a [abc123]")
+        self.assertEqual(worker["coordinator_contact"], "norm-98 [bcefc3]")
+        self.assertEqual(self.workers()[0]["coordinator_contact"], "norm-98 [bcefc3]")
         args = next(args for kind, args, _ in self.ops.calls
                     if kind == "herdr" and args[:2] == ("agent", "start"))
         self.assertEqual(args[args.index("--") + 1:], (
+            "--name", "C3-A Issue 12",
             "--model", "claude-opus-5-5", "--permission-mode", "auto", "--append-system-prompt",
-            lanes.worker_note("seo", "C3", "coord-a [abc123]")))
-        self.assertIn("lane seo, coordinated by C3 (messaging name: coord-a [abc123])", args[-1])
+            lanes.worker_note("seo", "C3", "norm-98 [bcefc3]")))
+        self.assertIn("lane seo, coordinated by C3 (messaging name: norm-98 [bcefc3])", args[-1])
 
     def test_start_stores_lane_and_labels_opened_workspace(self):
         for index, (lane, fallback, tab_label) in enumerate((
@@ -484,7 +710,7 @@ class StartTests(unittest.TestCase):
         )):
             with self.subTest(lane=lane, fallback=fallback, tab_label=tab_label), mock.patch.dict(os.environ, {
                     "HERDR_COORD_HOME": str(self.root / f"labels-{index}")}):
-                repo = self.root / str(index) / "boon-town"
+                repo = self.root / str(index) / "example-repo"
                 repo.mkdir(parents=True)
                 self.ops.issue(12)
                 self.ops.worktree_error = "unknown_command" if fallback else None
@@ -495,8 +721,8 @@ class StartTests(unittest.TestCase):
                 command = ("worktree", "open")
                 workspace = next(args for kind, args, _ in reversed(self.ops.calls)
                                  if kind == "herdr" and args[:2] == command)
-                tag = "C3" if tab_label else ("boon-town" if lane == "main" else "seo")
-                self.assertEqual(workspace[workspace.index("--label") + 1], f"{tag} #12 Issue 12")
+                tag = "C3" if tab_label else ("example-repo" if lane == "main" else "seo")
+                self.assertEqual(workspace[workspace.index("--label") + 1], f"{tag}-A #12 Issue 12")
                 self.assertEqual(worker["label_tag"], tag)
                 events = registry.read_events(0, lane=None)
                 self.assertEqual(events[0]["kind"], "worker_starting")
@@ -506,7 +732,7 @@ class StartTests(unittest.TestCase):
         for fallback in (False,):
             with self.subTest(fallback=fallback), mock.patch.dict(os.environ, {
                     "HERDR_COORD_HOME": str(self.root / f"tag-{fallback}")}):
-                repo = self.root / str(fallback) / "boon-town"
+                repo = self.root / str(fallback) / "example-repo"
                 repo.mkdir(parents=True)
                 self.ops.issue(12)
                 self.ops.issues[12]["title"] = "fix: faster issue filing with clearer coordinator labels"
@@ -517,7 +743,7 @@ class StartTests(unittest.TestCase):
                 self.assertEqual(self.workers()[0]["label_tag"], "C3")
                 first = next(args for kind, args, _ in reversed(self.ops.calls)
                              if kind == "herdr" and args[:2] == ("worktree", "open"))
-                expected = "C3 #12 faster issue filing with clearer"
+                expected = "C3-A #12 faster issue filing with clearer"
                 self.assertEqual(first[first.index("--label") + 1], expected)
                 self.ops.issues[12]["title"] = "A changed issue title"
                 self.ops.worktree_error = "unknown_command" if fallback else None
@@ -537,7 +763,7 @@ class StartTests(unittest.TestCase):
         start._create_worktree(worker, self.ops)
         workspace = next(args for kind, args, _ in self.ops.calls
                          if kind == "herdr" and args[:2] == ("worktree", "open"))
-        self.assertEqual(workspace[workspace.index("--label") + 1], "repo with spaces #12 Issue 12")
+        self.assertEqual(workspace[workspace.index("--label") + 1], "repo with spaces-A #12 Issue 12")
 
     def test_start_refuses_workers_and_queued_issues_owned_by_another_lane(self):
         self.ops.issue(12)
@@ -676,19 +902,26 @@ class StartTests(unittest.TestCase):
             self.assertEqual(worker["branch"], f"issue/{worker['issue']}")
             self.assertEqual(Path(worker["worktree_path"]), self.root / f"{self.repo.name}-wt-issue-{worker['issue']}")
             self.assertEqual(registry.load()["actions"][worker["action_id"]]["status"], "delivered")
+        # Each start takes the lane's next letter, in start order.
+        letters = {str(worker["issue"]): worker["letter"] for worker in workers}
+        self.assertEqual(sorted(letters.values()), ["A", "B", "C"])
         for kind, args, data in self.ops.calls:
             if kind == "herdr" and args[:2] == ("agent", "start"):
-                self.assertEqual(args[-7:], (
-                    "--", "--model", "claude-opus-5-5", "--permission-mode", "auto", "--append-system-prompt",
+                self.assertEqual(args[-9:-7], ("--", "--name"))
+                self.assertRegex(args[-7], r"^repo with spaces-[ABC] Issue \d+$")
+                self.assertEqual(args[-6:], (
+                    "--model", "claude-opus-5-5", "--permission-mode", "auto", "--append-system-prompt",
                     lanes.worker_note("main", "repo with spaces", None)))
             if kind == "herdr" and args[:2] == ("worktree", "open"):
                 issue = Path(args[args.index("--path") + 1]).name.rsplit("-", 1)[-1]
-                self.assertEqual(args[args.index("--label") + 1], f"repo with spaces #{issue} Issue {issue}")
+                self.assertEqual(args[args.index("--label") + 1],
+                                 f"repo with spaces-{letters[issue]} #{issue} Issue {issue}")
                 self.assertIn("--no-focus", args)
             if kind == "git" and args[:2] == ("worktree", "add"):
                 self.assertEqual(args[2], "-b")
                 self.assertTrue(args[3].startswith("issue/"))
-                self.assertEqual(len(args), 5)
+                self.assertEqual(args[5], "origin/main")
+                self.assertEqual(len(args), 6)
         events = registry.read_events(0)
         self.assertEqual(len([event for event in events if event["kind"] == "worker_phase"]), 15)
 
@@ -718,6 +951,48 @@ class StartTests(unittest.TestCase):
         self.assertIn("no assigned CE entry command", summaries[1]["reason"])
         self.assertEqual(len(self.workers()), 2)
 
+    def test_entry_fallback_starts_an_unlabelled_issue(self):
+        self.ops.issue(9, [])
+        worker = start.start_issues(self.repo, [9], entry="ce-debug", ops=self.ops)[0]
+        self.assertEqual(worker["entry_command"], "ce-debug")
+        self.assertEqual(self.ops.prompts[0][3], "/ce-debug #9")
+
+    def test_entry_fallback_preserves_hand_label_and_body(self):
+        for number, labels, body in (
+            (9, ["ce:plan"], ""),
+            (10, [], "CE entry: /ce-plan docs/plans/task.md"),
+        ):
+            with self.subTest(number=number):
+                self.ops.issue(number, labels, body)
+                worker = start.start_issues(self.repo, [number], entry="ce-work", ops=self.ops)[0]
+                self.assertEqual(worker["entry_command"], "ce-plan")
+                self.assertEqual(worker["entry_args"], f"#{number}" if labels else "docs/plans/task.md")
+
+    def test_invalid_entry_fallback_is_refused_before_worktree_creation(self):
+        self.ops.issue(9, [])
+        with self.assertRaisesRegex(ValueError, "entry"):
+            start.start_issues(self.repo, [9], entry="ce-unknown", ops=self.ops)
+        self.assertEqual(self.ops.worktrees, [])
+
+    def test_entry_fallback_does_not_replace_unrecognized_hand_annotations(self):
+        for number, labels, body in ((9, ["ce:unknown"], ""), (10, [], "CE entry: /other #10")):
+            with self.subTest(number=number):
+                self.ops.issue(number, labels, body)
+                result = start.start_issues(self.repo, [number], entry="ce-work", ops=self.ops)[0]
+                self.assertEqual(result["state"], "refused")
+                self.assertIn("no assigned CE entry command", result["reason"])
+        self.assertEqual(self.ops.worktrees, [])
+
+    def test_cli_start_threads_entry_and_rejects_unknown_entry(self):
+        with mock.patch.object(start, "start_issues", return_value=[]) as run, \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(herdr_coord.main(["start", str(self.repo), "9", "--entry", "ce-debug"]), 0)
+        self.assertEqual(run.call_args.kwargs["entry"], "ce-debug")
+        with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as error:
+            herdr_coord.main(["start", str(self.repo), "9", "--entry", "ce-unknown"])
+        self.assertEqual(error.exception.code, 2)
+        self.assertEqual(self.ops.worktrees, [])
+
     def test_body_entry_beats_label_and_preserves_arguments(self):
         self.ops.issue(9, ["ce:work"], "Details\r\nCE entry: /ce-debug #9 flaky login /auth/callback\r\nMore")
         result = start.start_issues(self.repo, [9], ops=self.ops)[0]
@@ -726,7 +1001,7 @@ class StartTests(unittest.TestCase):
         self.assertEqual(self.ops.prompts[0][3], "/ce-debug #9 flaky login /auth/callback")
 
     def test_ce_strategy_entry_from_label_or_body(self):
-        # Requested live: taste-swipe #40 had "CE entry: /ce-strategy" and was refused.
+        # Requested live: example-app #40 had "CE entry: /ce-strategy" and was refused.
         self.assertEqual(start.parse_entry_command(["ce:strategy"], ""), ("ce-strategy", ""))
         self.assertEqual(start.parse_entry_command([], "CE entry: /ce-strategy\n"), ("ce-strategy", ""))
         self.assertEqual(start.parse_entry_command([], "CE entry: /ce-strategy #40 taste\n"),
@@ -821,7 +1096,7 @@ class StartTests(unittest.TestCase):
             worker = start.start_issues(self.repo, [1], ops=self.ops)[0]
         sleep.assert_not_called()
         self.assertEqual(worker["state"], "start_failed")
-        self.assertIn("agent_not_ready", worker["reason"])
+        self.assertEqual(worker["reason"], "agent_not_ready: agent_not_ready")  # unreadable pane: unchanged
         self.assertTrue(worker["agent_name"])
         self.assertNotIn("storage", worker)
         self.assertTrue(worker["workspace_id"])
@@ -831,6 +1106,28 @@ class StartTests(unittest.TestCase):
         attempts = [args for kind, args, _ in self.ops.calls if kind == "herdr" and args[:2] == ("agent", "start")]
         self.assertEqual(len(attempts), 1)
         self.assertEqual(sum(event["kind"] == "worker_start_failed" for event in registry.read_events(0)), 1)
+
+    def test_agent_not_ready_on_the_trust_dialog_names_drews_step_and_answers_nothing(self):
+        # Live 2026-12-01: a repository Claude Code never trusted blocks every start on this dialog.
+        self.ops.issue(1)
+        self.ops.start_error = "agent_not_ready"
+        self.ops.pane_screen = TRUST_DIALOG_SCREEN
+        worker = start.start_issues(self.repo, [1], ops=self.ops)[0]
+        self.assertEqual(worker["state"], "start_failed")
+        self.assertIn("agent_not_ready", worker["reason"])
+        self.assertIn(f'open Claude once in {Path(self.repo).resolve()} and choose "Yes, I trust this folder"',
+                      worker["reason"])
+        self.assertIn("then retry the start", worker["reason"])
+        self.assertFalse([args for _, args, _ in self.ops.calls
+                          if args[:2] in {("pane", "send-keys"), ("pane", "send-text"), ("agent", "send-keys")}])
+
+    def test_other_agent_not_ready_shows_the_screen_tail(self):
+        self.ops.issue(1)
+        self.ops.start_error = "agent_not_ready"
+        self.ops.pane_screen = "\n".join(f"line {n}" for n in range(1, 9)) + "\n\n   \n"
+        worker = start.start_issues(self.repo, [1], ops=self.ops)[0]
+        self.assertEqual(worker["reason"],
+                         "agent_not_ready: agent_not_ready; screen: line 4 | line 5 | line 6 | line 7 | line 8")
 
     def test_busy_pane_retries_silently_then_sends_one_prompt(self):
         self.ops.issue(1)
@@ -998,8 +1295,8 @@ class StartTests(unittest.TestCase):
         self.assertEqual(len(self.ops.prompts), 1)
 
     def test_restart_retypes_an_entry_its_session_never_received(self):
-        # Live 2026-10-15: the entry was typed before Claude took input, so
-        # the session never wrote a transcript; restart, on the user's word, types the same entry again.
+        # Live 2026-10-15 (example-repo #2419/#2422): the entry was typed before Claude took input, so
+        # the session never wrote a transcript; restart, on Drew's word, types the same entry again.
         self.ops.issue(1)
         self.ops.drop_prompts = 1
         failed = start.start_issues(self.repo, [1], ops=self.ops)[0]
@@ -1097,7 +1394,7 @@ class StartTests(unittest.TestCase):
 
     def test_restart_after_every_phase_reuses_resources_and_prompt(self):
         for phase in start.PHASES:
-            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temp:
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as temp:
                 root = Path(temp)
                 repo = root / "repo"
                 repo.mkdir()

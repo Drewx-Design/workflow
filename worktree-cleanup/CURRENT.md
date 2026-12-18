@@ -4,7 +4,7 @@
 
 As reviewed on December 17, worktree cleanup uses two coordinated paths with a shared Windows/macOS implementation (operating-system differences collected in one module). When a worker's branch is cleanly merged and verified safe, the coordinator removes its worktree immediately on closeout while keeping the branch. The scheduled sweep handles everything else: done-marked trees, abandoned or dirty trees, and idle trees across configured roots. This split replaced relying on the nightly sweep alone after edge cases caused silent multi-week worktree accumulation.
 
-The shared configuration repository contains both a Windows Task Scheduler installer and a macOS LaunchAgent configuration, each set for 03:30. Registering the Windows task does not run it; the Mac schedule does not run at login. The shared installation is now in use; the [migration note](../compound-engineering/README.md#moving-the-workflow-across-operating-systems) records the evidence for each computer. After the switch, the sweep was updated to skip the installer's linked project-memory folders when scanning transcript activity. Other unexpected links still stop the scan. This public folder keeps design notes; the implementations remain private.
+The shared configuration includes both a Windows Task Scheduler installer (`schedule/install-windows.ps1`) and a macOS LaunchAgent configuration (`schedule/com.user.worktree-sweep.plist`), each set for 03:30. Registering the Windows task does not run it; the Mac schedule does not run at login. See [README.md](README.md) for copy-and-use installation instructions.
 
 ## Completion and recovery
 
@@ -30,4 +30,4 @@ That restore check recovers one recent Claude transcript and verifies that the s
 
 ## Borrowing the approach
 
-The useful pieces to adapt are explicit ownership, immediate deterministic removal for verified clean merged trees, a salvage-first sweep with fault isolation for everything else, and a documented recovery path. This folder keeps design notes only; the source of both the earlier implementation and the current sweep is private. The October usage counts belong to the earlier version.
+The useful pieces to adapt are explicit ownership, immediate deterministic removal for verified clean merged trees, a salvage-first sweep with fault isolation for everything else, and a documented recovery path. The full cross-platform sweep source, tests, and setup guide are published in this folder — start with [README.md](README.md). The October usage counts belong to the earlier version.

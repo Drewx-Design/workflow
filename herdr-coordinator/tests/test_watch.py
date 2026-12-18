@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -20,11 +21,12 @@ import finish
 import herdr_coord
 import lanes
 import registry
+import repo_root
 import start
 import transcript
 import watch
 import test_actions as fixtures
-from test_actions import FakeOps, FIXTURES, PROMPT, END, TOOL, RESULT, ASK, ANSWER, QUOTA
+from test_actions import FakeOps, FIXTURES, PROMPT, END, TOOL, RESULT, ASK, ASK_ID, ANSWER, QUOTA
 from test_start import FakeOps as StartOps
 from test_finish import FakeOps as FinishOps, failure, pr, success
 from test_lanes import FakeOps as LaneOps
@@ -45,6 +47,9 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(actions.worker_named("worker")["state"], "running")
 
     def setUp(self):
+        if sys.platform != "win32":
+            # Watcher sleep mocks must not interrupt the real ps subprocess's wait loop.
+            self.enterContext(mock.patch.object(subprocess, "time", SimpleNamespace(sleep=time.sleep)))
         fixtures.ActionTests.setUp(self)
         snapshot = mock.patch.object(lanes, "read_snapshot", return_value={
             "tab_ids": {"w1:t1"}, "controller_counts": {"coordinator-session": 1}})
@@ -115,21 +120,21 @@ class WatchTests(unittest.TestCase):
                       "done", "lost", "stalled", "awaiting_checks"):
             with self.subTest(state=state):
                 event = {"kind": "checks_overdue" if state == "awaiting_checks" else "worker_state",
-                         "payload": {"repo_path": str(Path(self.temp.name) / "taste-swipe"),
+                         "payload": {"repo_path": str(Path(self.temp.name) / "example-app"),
                                      "issue": 21, "state": state}}
                 title, _ = watch._notification(event)
-                self.assertEqual(title, f"main: taste-swipe #21: {state}")
+                self.assertEqual(title, f"main: example-app #21: {state}")
 
     def test_watcher_level_notifications_name_resolved_repository(self):
-        repo = str(Path(self.temp.name) / "boon-town")
+        repo = str(Path(self.temp.name) / "example-repo")
         events = [
             {"kind": "watcher_lost", "payload": {}},
-            {"kind": "herdr_lost", "payload": {"workers": ["boon-town-7-abc"]}},
+            {"kind": "herdr_lost", "payload": {"workers": ["example-repo-7-abc"]}},
         ]
         with mock.patch.dict(os.environ, {"HERDR_COORD_REPO": repo}):
             titles = [watch._notification(event)[0] for event in events]
-        self.assertEqual(titles, ["boon-town: Coordinator watcher lost",
-                                  "boon-town: herdr recovered; workers held"])
+        self.assertEqual(titles, ["example-repo: Coordinator watcher lost",
+                                  "example-repo: herdr recovered; workers held"])
         with mock.patch.dict(os.environ):
             os.environ.pop("HERDR_COORD_REPO", None)
             self.assertEqual(watch._notification(events[0])[0], "Coordinator watcher lost")
@@ -173,7 +178,7 @@ class WatchTests(unittest.TestCase):
         self.assertFalse(self.ops.sends)
 
     def test_question_text_leads_with_the_open_form_not_earlier_pane_output(self):
-        # Live use: the pane began with the coordinator's own earlier message, so the
+        # Live example-repo #2393: the pane began with the coordinator's own earlier message, so the
         # form at the bottom read as an echo and the worker waited 80 minutes on an unseen question.
         ask = json.loads((FIXTURES / "askuserquestion-before-answer.jsonl").read_text(encoding="utf-8").splitlines()[0])
         form = ask["message"]["content"][0]["input"]["questions"][0]
@@ -240,6 +245,27 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(len(self.ops.notifications), 1)
                 self.assertFalse(self.ops.sends)
 
+    def test_a_reopen_relay_taken_as_a_form_answer_lets_the_turn_settle(self):
+        # c21-stock-take-design, 2026-12-08: the relay was typed while a form the coordinator did not
+        # see was open, so it became the form's answer rather than a prompt. The turn then ended, but
+        # the reopen guard waited 3.4 hours for a prompt that never came.
+        text = "Coordinator: you are C21-A again; take instructions from me."
+        answer = copy.deepcopy(ANSWER)
+        answer["message"]["content"] = [{"type": "tool_result", "tool_use_id": ASK_ID, "content":
+            f'User has answered your questions: "Go with that?"="{text}". Continue.'}]
+        for content, expected in ((answer["message"]["content"], "ended_without_proof"),
+                                  ([{"type": "tool_result", "tool_use_id": ASK_ID,
+                                     "content": 'User has answered your questions: "Go?"="Yes".'}], "running")):
+            with self.subTest(expected=expected):
+                answer["message"]["content"] = content
+                self.set_state("running", reopen_action_id="relay-1")
+                registry.update(lambda doc: doc["actions"].update({"relay-1": {
+                    "session_id": "session-1", "transcript_position": 2, "steps_sent": [text]}}))
+                self.ops.statuses["worker"] = "done"
+                self.seed_records([PROMPT, ASK, answer, END])
+                watch.poll_once(ops=self.ops, now=120)
+                self.assertEqual(actions.worker_named("worker")["state"], expected)
+
     def test_done_with_closing_record_keeps_final_message(self):
         self.ops.statuses["worker"] = "done"
         self.seed_records([PROMPT, END])
@@ -286,7 +312,7 @@ class WatchTests(unittest.TestCase):
                 if event["kind"] == "worker_state" and event["payload"].get("state") == "waiting_background"]
 
     def test_background_wait_carries_a_question_the_turn_ended_on(self):
-        # norm #339: a brainstorm worker asked the user a question in plain text while its own background
+        # norm #339: a brainstorm worker asked Drew a question in plain text while its own background
         # shell still ran; the wait hid the question for up to six hours.
         question = "Ranking question, re-posed: A or B? The rest of the brainstorm waits on your answer."
         launch, result = background_pair("Bash")
@@ -306,7 +332,7 @@ class WatchTests(unittest.TestCase):
         watch.poll_once(ops=self.ops, now=160)
         self.assertEqual(self.background_events(seq), [])
 
-        # the user's answer is relayed; the next turn ends in the same wait with a new question.
+        # Drew's answer is relayed; the next turn ends in the same wait with a new question.
         follow_up = "Thanks. One more: keep the old ranking as a fallback?"
         self.ops.write("session-1", [PROMPT, self.end_saying(follow_up)], append=True)
         watch.poll_once(ops=self.ops, now=220)
@@ -332,7 +358,7 @@ class WatchTests(unittest.TestCase):
 
     def test_background_wait_does_not_repeat_an_answered_question(self):
         # A relay moves the worker on before its prompt reaches the transcript; re-reading the old
-        # turn must not publish the question the user already answered.
+        # turn must not publish the question Drew already answered.
         launch, result = background_pair("Bash")
         self.seed_records([PROMPT, launch, result, self.end_saying("A or B?")])
         watch.poll_once(ops=self.ops, now=100)
@@ -344,7 +370,7 @@ class WatchTests(unittest.TestCase):
         self.assertNotIn("final_message", again)
         self.assertNotEqual(again["state_token"], event["state_token"])
         self.assertNotIn("final_message", actions.worker_named("worker"))
-        # A stall that follows must not carry the answered question into the user's alert.
+        # A stall that follows must not carry the answered question into Drew's alert.
         actions.change_worker("worker", "stalled", now=103, expected="waiting_background")
         stalled = [item for item in registry.read_events(seq) if item["payload"].get("state") == "stalled"]
         self.assertNotIn("A or B?", watch._notification(stalled[0])[1])
@@ -410,7 +436,7 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(actions.worker_named("worker")["state"], "waiting_background")
 
     def test_background_wait_extends_while_the_pane_footer_counts_live_shells(self):
-        # Live 2026-10-19 (taste-swipe #48): an hours-long background build ended the worker every hour.
+        # Live 2026-10-19 (example-app #48): an hours-long background build ended the worker every hour.
         self.background_wait()
         self.ops.visible = (FIXTURES / "herdr-agent-read-visible.txt").read_text(encoding="utf-8")
         # Live footer of a working norm worker, 2026-10-19.
@@ -445,6 +471,74 @@ class WatchTests(unittest.TestCase):
                                   if event["kind"] == "worker_state"], ["ended_without_proof"])
                 self.assertEqual(len(self.ops.verify_calls), 1)
 
+    def test_handoff_turn_settles_at_once_when_the_footer_counts_no_shells(self):
+        # Live 2026-12-14 (c24 character sheet): a stopped dev server never sent its finished
+        # notice, so a worker that wrote its handoff waited an hour and fresh refused it.
+        note = "/tmp/notes/handoff.md"
+        handoff = f"Saved.\n\n```\n/ce-handoff resume {note}\n```"
+        quiet = "  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent"
+        interrupt = {"type": "user", "message": {"role": "user", "content": [
+            {"type": "text", "text": "[Request interrupted by user]"}]}}
+        waits = (
+            ("  ⏵⏵ auto mode on · 1 shell · ↓ to manage", handoff, "Bash", "done", False),
+            ("  ⏵⏵ auto mode on · 1 shell…", handoff, "Bash", "done", False),  # clipped count
+            ("  ⏵⏵ auto mode on · 1 sh…", handoff, "Bash", "done", False),
+            ("  ⏵⏵ auto mode on · esc to interrupt", handoff, "Bash", "done", False),
+            ("", handoff, "Bash", "done", False),
+            (quiet, "Waiting on the build.", "Bash", "done", False),
+            (quiet, handoff, "Agent", "done", False),
+            (quiet, handoff, "Bash", "working", False),  # a new prompt not yet in the transcript
+            (quiet, handoff, "Bash", "done", True),  # Esc after the handoff text
+        )
+        for screen, final, tool, status, interrupted in waits:
+            with self.subTest(screen=screen, final=final, tool=tool, status=status, interrupted=interrupted):
+                registry.update(lambda doc: doc["workers"]["worker"].pop("expired_background", None))
+                self.set_state("running")
+                self.ops.verify_calls.clear()
+                self.ops.visible, self.ops.statuses["worker"] = screen, status
+                end = self.end_saying(final)
+                if interrupted:
+                    end["message"]["stop_reason"] = "tool_use"
+                self.seed_records([PROMPT, *background_pair(tool), end, *([interrupt] if interrupted else [])])
+                watch._TRANSCRIPTS.clear()
+                watch._HANDOFF_FOOTER_READS.clear()
+                watch.poll_once(ops=self.ops, now=120)
+                self.assertNotIn(actions.worker_named("worker")["state"], {"ended_without_proof"})
+                self.assertFalse(self.ops.verify_calls)
+
+        # The settled case runs the real verifier, so the handoff note it records is the one fresh reads.
+        registry.update(lambda doc: doc["workers"]["worker"].pop("expired_background", None))
+        self.set_state("running")
+        self.ops.verify_done = None
+        self.ops.gh = FinishOps().gh
+        self.ops.visible, self.ops.statuses["worker"] = quiet, "done"
+        launch, result = background_pair("Bash")
+        self.seed_records([PROMPT, launch, result, self.end_saying(handoff)])
+        watch._TRANSCRIPTS.clear()
+        watch._HANDOFF_FOOTER_READS.clear()
+        with mock.patch.object(watch, "_drain"):
+            events = watch.poll_once(ops=self.ops, now=120)
+        (payload,) = [event["payload"] for event in events if event["kind"] == "worker_state"]
+        self.assertEqual((payload["state"], payload["handoff_note"]), ("ended_without_proof", note))
+        self.assertEqual(actions.worker_named("worker")["expired_background"], [launch["message"]["content"][0]["id"]])
+
+        # A relay that lands while the pane is read wins: nothing is expired or verified.
+        registry.update(lambda doc: doc["workers"]["worker"].pop("expired_background", None))
+        self.set_state("running")
+        self.ops.verify_calls.clear()
+
+        def relayed(*args, **kwargs):
+            registry.update(lambda doc: doc["workers"]["worker"].update(state_token="relayed"))
+            return quiet
+
+        self.seed_records([PROMPT, launch, result, self.end_saying(handoff)])
+        watch._TRANSCRIPTS.clear()
+        watch._HANDOFF_FOOTER_READS.clear()
+        with mock.patch.object(actions, "visible_text", side_effect=relayed):
+            watch.poll_once(ops=self.ops, now=120)
+        self.assertNotIn("expired_background", actions.worker_named("worker"))
+        self.assertNotEqual(actions.worker_named("worker")["state"], "ended_without_proof")
+
     def test_background_wait_does_not_read_the_pane_before_its_timeout(self):
         self.ops.statuses["worker"] = "done"
         self.seed_records([PROMPT, *background_pair("Bash")])
@@ -455,7 +549,7 @@ class WatchTests(unittest.TestCase):
         footer.assert_not_called()
 
     def test_background_wait_survives_herdr_showing_the_pane_idle(self):
-        # Live 2026-10-14 (taste-swipe #39): herdr flipped the viewed pane from done to idle, the
+        # Live 2026-10-14 (example-app #39): herdr flipped the viewed pane from done to idle, the
         # wait read as a stall, and the refused nudge was reported as delivery_unknown.
         self.ops.statuses["worker"] = "done"
         self.seed_records([PROMPT, *background_pair("Bash")])
@@ -1027,6 +1121,24 @@ class WatchTests(unittest.TestCase):
         self.assertNotIn("agent_get_failures", registry.load()["workers"]["worker"])
         self.assertFalse(self.ops.sends)
 
+    def test_an_absent_agent_mid_fresh_is_not_lost(self):
+        # fresh closes the old pane before it records the new session; a poll in between must not
+        # mark the worker lost and wake the coordinator.
+        self.set_state("ended_without_proof")
+        registry.update(lambda doc: (doc["workers"]["worker"].update(fresh_action_id="rotation"),
+                                     doc["actions"].update(rotation={"status": "delivery_unknown",
+                                                                      "close_requested": True})))
+        original = self.ops.herdr
+
+        def absent(*args, **kwargs):
+            if args[:2] == ("agent", "get"):
+                return failure("No agent occupies the pane", "no_agent_in_pane")
+            return original(*args, **kwargs)
+
+        with mock.patch.object(self.ops, "herdr", side_effect=absent):
+            watch.poll_once(ops=self.ops, now=100)
+        self.assertEqual(registry.load()["workers"]["worker"]["state"], "ended_without_proof")
+
     def test_unreachable_probe_requires_three_consecutive_polls(self):
         self.ops.reachable = False
         watch.poll_once(ops=self.ops, now=100)
@@ -1169,7 +1281,7 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(len(set(ids)), 2)
 
     def test_coordinator_resume_ends_a_quota_wait_before_its_reset(self):
-        # Live: norm-291 waited on a weekly limit days away after the user had usage again.
+        # Live: norm-291 waited on a weekly limit days away after Drew had usage again.
         self.seed_records([PROMPT, self.quota(10_000)])
         watch.poll_once(ops=self.ops, now=100)
         self.assertEqual(registry.load()["workers"]["worker"]["state"], "quota_wait")
@@ -1198,6 +1310,35 @@ class WatchTests(unittest.TestCase):
         watch.poll_once(ops=self.ops, now=101)
         self.assertEqual(len(self.ops.sends), 1)
         self.assertEqual(len(self.ops.notifications), 1)
+
+    def test_settled_handoff_writes_note_to_worker_state_event(self):
+        self.set_state("running", entry_command="ce-work", issue=1, branch="issue/1")
+        self.ops.verify_done = None
+        finish_ops = FinishOps()
+        self.ops.gh = finish_ops.gh
+        note = "/tmp/worker notes/handoff.md"
+        final = f"Progress saved.\n\n```\n/ce-handoff resume {note}\n```"
+        end = copy.deepcopy(END)
+        end["message"]["content"] = [{"type": "text", "text": final}]
+        self.seed_records([PROMPT])
+        self.ops.write("session-1", [end], append=True)
+
+        with mock.patch.object(watch, "_drain"):
+            events = watch.poll_once(ops=self.ops, now=100)
+
+        (payload,) = [event["payload"] for event in events if event["kind"] == "worker_state"]
+        self.assertEqual(payload["state"], "ended_without_proof")
+        self.assertEqual(payload["handoff_note"], note)
+        self.assertEqual(payload["final_message"], final)
+        self.assertEqual(finish_ops.calls, [])
+
+        # The worker goes on and ends a later turn without the resume block: no stale handoff_note.
+        self.set_state("running")
+        self.ops.write("session-1", [PROMPT, END], append=True)
+        with mock.patch.object(watch, "_drain"):
+            events = watch.poll_once(ops=self.ops, now=200)
+        (payload,) = [event["payload"] for event in events if event["kind"] == "worker_state"]
+        self.assertNotIn("handoff_note", payload)
 
     def test_unknown_nudge_does_not_block_done_verification(self):
         self.seed_records([PROMPT])
@@ -1275,7 +1416,7 @@ class WatchTests(unittest.TestCase):
                 self.set_state(state, state_token=f"{state}-token")
                 self.seed_records([PROMPT, END])
                 states = lambda: registry.load()["workers"]["worker"]["state"]
-                # A reconnect notice, even one the worker answers, is not the user using the pane.
+                # A reconnect notice, even one the worker answers, is not Drew using the pane.
                 self.ops.write("session-1", [notice, END], append=True)
                 watch.poll_once(ops=self.ops, now=100)
                 self.assertEqual(states(), state)
@@ -1304,6 +1445,166 @@ class WatchTests(unittest.TestCase):
                 self.ops.notifications.clear()
                 self.ops.verdict.update(state="ended_without_proof")
 
+    def test_settled_worker_reopens_on_a_pending_prompt_while_herdr_shows_it_busy(self):
+        filler = next(r for r in fixtures.RECORDS if r.get("type") not in {"user", "assistant"})
+        for status, expected in (("idle", "awaiting_merge"), ("done", "awaiting_merge"),
+                                 ("working", "running"), ("blocked", "running")):
+            with self.subTest(status=status):
+                self.set_state("awaiting_merge", state_token=f"settled-{status}")
+                self.seed_records([PROMPT, END])
+                # The prompt was taken up, but the reply (here a pending question form) is not written yet.
+                self.ops.write("session-1", [PROMPT, filler], append=True)
+                self.ops.statuses["worker"] = status
+                watch._SETTLED_PROBES.clear()
+                watch.poll_once(ops=self.ops, now=100)
+                self.assertEqual(registry.load()["workers"]["worker"]["state"], expected)
+
+    def test_prompt_state_tells_answered_from_pending(self):
+        filler = next(r for r in fixtures.RECORDS if r.get("type") not in {"user", "assistant"})
+        self.assertEqual(watch._prompt_state([PROMPT, END]), "answered")
+        self.assertEqual(watch._prompt_state([PROMPT, filler]), "pending")
+        self.assertIsNone(watch._prompt_state([filler]))
+        # Shape of Claude Code's record for a built-in /command (observed 2026-11-18, v2.1.327).
+        local = {"type": "system", "subtype": "local_command", "level": "info", "isMeta": False,
+                 "isSidechain": False, "content": "<command-name>/model</command-name>"}
+        self.assertIsNone(watch._prompt_state([PROMPT, local]))
+
+    def skill_command(self, prompt_id="p-1"):
+        # Shape of Claude Code 2.1.329's records for a skill /command (c11-idea7, 2026-11-25): the
+        # typed command, then the skill's expansion as a meta record carrying the same promptId.
+        command = copy.deepcopy(PROMPT)
+        command["message"]["content"] = ("<command-message>compound-engineering:ce-brainstorm</command-message>\n"
+                                         "<command-name>/compound-engineering:ce-brainstorm</command-name>")
+        command.update(promptId=prompt_id, promptSource="typed", turnOrigin="human")
+        expansion = copy.deepcopy(PROMPT)
+        expansion["message"]["content"] = "Base directory for this skill: /skills/ce-brainstorm\n\n# Brainstorm"
+        expansion.update(isMeta=True, promptId=prompt_id)
+        return [command, expansion]
+
+    def test_prompt_state_keeps_a_skill_command_pending_through_its_expansion(self):
+        filler = next(r for r in fixtures.RECORDS if r.get("type") not in {"user", "assistant"})
+        self.assertEqual(watch._prompt_state([*self.skill_command(), END]), "answered")
+        self.assertEqual(watch._prompt_state([*self.skill_command(), filler]), "pending")
+        # A meta record of another prompt (or none) still supersedes, as before.
+        command, expansion = self.skill_command()
+        self.assertIsNone(watch._prompt_state([command, dict(expansion, promptId="p-2"), END]))
+        self.assertIsNone(watch._prompt_state([command, {k: v for k, v in expansion.items() if k != "promptId"}, END]))
+
+    def test_an_adhoc_worker_given_a_skill_command_reopens_and_raises_its_form(self):
+        # c11-idea7: started with start-adhoc, given "/ce-brainstorm ..." by herdr agent prompt, it
+        # opened a form while the registry still read awaiting_merge, so no question event was raised.
+        self.set_state("awaiting_merge", state_token="idle-token", adhoc=True, typed_prompts=[])
+        self.seed_records([PROMPT, END])
+        self.ops.write("session-1", [*self.skill_command(), TOOL], append=True)
+        watch.poll_once(ops=self.ops, now=100)
+        worker = actions.worker_named("worker")
+        self.assertEqual(worker["state"], "running")
+        self.assertIs(worker["typed_turn"], True)
+        self.ops.write("session-1", [RESULT, ASK], append=True)
+        events = watch.poll_once(ops=self.ops, now=101)
+        (event,) = [event for event in events if event["kind"] == "worker_state"]
+        self.assertEqual(event["payload"]["state"], "question")
+        self.assertNotEqual(event["payload"]["state_token"], "idle-token")
+        self.assertTrue(registry.event_actionable(event))
+
+    def peer_prompt(self, body):
+        # Shape of Claude Code 2.1.329's record for a SendMessage turn (example-repo c4, 2026-11-22).
+        record = copy.deepcopy(PROMPT)
+        record["message"]["content"] = ("Another Claude session sent a message:\n<cross-session-message "
+                                        f'from="uds:/tmp/cc-socks/1.sock">\n{body}\n</cross-session-message>')
+        record.update(isMeta=True, promptSource="system", turnOrigin="peer",
+                      origin={"kind": "peer", "from": "uds:/tmp/cc-socks/1.sock", "body": body})
+        return record
+
+    def test_a_peer_message_reopens_a_settled_worker_without_marking_a_typed_turn(self):
+        hook = copy.deepcopy(PROMPT)
+        hook["message"]["content"] = "Stop hook feedback:\nThis session promised these jobs' results."
+        hook["isMeta"] = True
+        for state, adhoc in (("done", False), ("ended_without_proof", True)):
+            with self.subTest(state=state):
+                # typed_turn left from an earlier reopen Drew typed must not mark this one.
+                self.set_state(state, state_token=f"{state}-token", adhoc=adhoc, typed_prompts=[],
+                               typed_turn=True)
+                self.seed_records([PROMPT, END])
+                # Other meta records (hook feedback, a skill's expansion) are still not a new prompt.
+                self.ops.write("session-1", [hook, TOOL], append=True)
+                watch.poll_once(ops=self.ops, now=100)
+                self.assertEqual(actions.worker_named("worker")["state"], state)
+                self.ops.write("session-1", [self.peer_prompt("Merge B's head and push."), TOOL], append=True)
+                watch.poll_once(ops=self.ops, now=101)
+                worker = actions.worker_named("worker")
+                self.assertEqual(worker["state"], "running")
+                self.assertEqual(worker["reason"], "new message from another session")
+                self.assertNotIn("typed_turn", worker)
+                # The sent body is kept for closeout, which holds a worker asked for more work.
+                self.assertEqual(worker["typed_prompts"], ["Merge B's head and push."])
+                self.assertFalse(self.ops.notifications)
+                self.assertFalse(self.ops.sends)
+
+    def test_a_peer_reopened_worker_that_settles_again_wakes_its_coordinator(self):
+        # c4-gen-ui-a-three-views, 2026-11-23: told to fix #3104, it only analysed and stopped. That
+        # settle must wake the coordinator with its final message, and notify Drew like any settle.
+        self.set_state("ended_without_proof", state_token="settled-token", adhoc=True, typed_prompts=[])
+        self.seed_records([PROMPT, END])
+        self.ops.write("session-1", [self.peer_prompt("Fix #3104."), TOOL], append=True)
+        watch.poll_once(ops=self.ops, now=100)
+        self.assertEqual(actions.worker_named("worker")["state"], "running")
+        self.ops.write("session-1", [RESULT, END], append=True)
+        events = watch.poll_once(ops=self.ops, now=101)
+        (event,) = [event for event in events if event["kind"] == "worker_state"]
+        self.assertEqual(event["payload"]["state"], "ended_without_proof")
+        self.assertNotEqual(event["payload"]["state_token"], "settled-token")
+        self.assertTrue(event["payload"].get("final_message"))
+        self.assertNotIn("typed_turn", event["payload"])
+        self.assertTrue(registry.event_actionable(event))
+        self.assertIsNotNone(watch._notification(event))
+
+    def test_a_turn_that_messaged_its_coordinator_does_not_wake_it_again_unless_it_asks(self):
+        # c7, 2026-11-24/25: a worker that replied to its coordinator by SendMessage (waiting on
+        # Drew's 1Password go) settled as ended_without_proof and woke follow a second time.
+        def sent_to(to):
+            record = copy.deepcopy(TOOL)
+            record["message"]["content"] = [{"type": "tool_use", "id": fixtures.TOOL_ID, "name": "SendMessage",
+                                             "input": {"to": to, "message": "Diagnosis attached."}}]
+            return record
+
+        asking = copy.deepcopy(END)
+        asking["message"]["content"] = [{"type": "text", "text": "Sent. Should I wait for the go?"}]
+        failed = copy.deepcopy(RESULT)
+        for block in failed["message"]["content"]:
+            if block.get("type") == "tool_result":
+                block["is_error"] = True
+        notice = copy.deepcopy(PROMPT)
+        notice["message"]["content"] = background_notification("bg-1")["message"]["content"]
+        coordinator = "c7-intake [4db6a5]"
+        for case, to, after, woken in (
+                ("replied", coordinator, [RESULT, END], False),
+                ("another ref", "c7-intake [0000aa]", [RESULT, END], False),
+                # Work started after the send (a task notification) may say more: it wakes.
+                ("notice after", coordinator, [RESULT, END, notice, END], True),
+                ("asks", coordinator, [RESULT, asking], True),  # a question still wakes
+                ("send failed", coordinator, [failed, END], True),
+                ("someone else", "another-session [111111]", [RESULT, END], True)):
+            with self.subTest(case=case):
+                self.set_state("ended_without_proof", state_token=f"t-{case}", adhoc=True,
+                               typed_prompts=[], coordinator_contact=coordinator)
+                self.seed_records([PROMPT, END])
+                self.ops.write("session-1", [self.peer_prompt("Diagnose #3145."), sent_to(to)], append=True)
+                watch.poll_once(ops=self.ops, now=100)
+                self.ops.write("session-1", after, append=True)
+                events = watch.poll_once(ops=self.ops, now=101)
+                (event,) = [event for event in events if event["kind"] == "worker_state"]
+                self.assertEqual(event["payload"]["state"], "ended_without_proof")
+                self.assertIs(registry.event_actionable(event), woken)
+
+    def test_prompt_state_counts_a_peer_message_as_a_prompt(self):
+        filler = next(r for r in fixtures.RECORDS if r.get("type") not in {"user", "assistant"})
+        self.assertEqual(watch._prompt_state([self.peer_prompt("Go on."), END]), "answered")
+        self.assertEqual(watch._prompt_state([self.peer_prompt("Go on."), filler]), "pending")
+        self.assertEqual(watch._prompt_texts([self.peer_prompt("Go on.")]), [])
+        self.assertEqual(watch._prompt_texts([self.peer_prompt("Go on."), PROMPT], peers=True),
+                         ["Go on.", PROMPT["message"]["content"]])
+
     def reopen_typed_turn(self):
         self.set_state("done", state_token="done-token")
         self.seed_records([PROMPT, END])
@@ -1312,6 +1613,8 @@ class WatchTests(unittest.TestCase):
         worker = actions.worker_named("worker")
         self.assertEqual(worker["state"], "running")
         self.assertIs(worker["typed_turn"], True)
+        # What was typed is kept, so closeout can tell merge housekeeping from more work.
+        self.assertEqual(worker["typed_prompts"], [PROMPT["message"]["content"]])
         self.assertFalse(self.ops.notifications)
         self.assertFalse(self.ops.sends)
 
@@ -1440,6 +1743,18 @@ class WatchTests(unittest.TestCase):
         worker = registry.load()["workers"]["worker"]
         self.assertEqual((worker["session_id"], worker["state"]), ("session-2", "running"))
 
+    def test_in_tool_worker_follows_a_continued_in_handoff(self):
+        # C9-B, 2026-12-07: backgrounding left the old transcript on an unanswered tool call and a
+        # handoff, herdr kept naming the old session, and the poll loop read it as in_tool for hours.
+        self.set_state("in_tool")
+        self.seed_records([PROMPT, TOOL])
+        self.ops.write("session-1", [{"type": "continued-in", "continuedInSessionId": "session-2"}], append=True)
+        self.ops.write("session-2", [PROMPT, END])
+        watch.poll_once(ops=self.ops, now=100)
+        worker = registry.load()["workers"]["worker"]
+        self.assertEqual(worker["session_id"], "session-2")
+        self.assertNotIn(worker["state"], {"in_tool", "running"})
+
     def test_reopen_never_overwrites_a_concurrent_transition(self):
         original = watch._read
         # "done" here means reopened and settled again mid-poll: same state, new token.
@@ -1472,10 +1787,10 @@ class WatchTests(unittest.TestCase):
                 self.ops.sessions["worker"] = f"session-{state}"
                 self.ops.write(f"session-{state}", [PROMPT, END])
 
-                def racing(worker, agent, *, now=None):
+                def racing(worker, agent, *, now=None, ops=None):
                     # Cleanup and relay change the state without a new token.
                     registry.update(lambda doc: doc["workers"]["worker"].update(state=state))
-                    return original(worker, agent, now=now)
+                    return original(worker, agent, now=now, ops=ops)
 
                 with mock.patch.object(actions, "refresh_session", side_effect=racing),                         mock.patch.object(watch, "_drain"):
                     watch.poll_once(ops=self.ops, now=100)
@@ -1520,7 +1835,7 @@ class WatchTests(unittest.TestCase):
                 registry.update(lambda doc: doc["workers"].pop("queued-2"))
 
     def test_unknown_action_holds_its_relay_but_not_the_queue(self):
-        # Live use: a relay waiting behind an unconfirmed send kept three queued
+        # Live example-repo 10-15: a relay waiting behind an unconfirmed send kept three queued
         # issues from starting for over an hour. The relay waits; the queue does not.
         self.seed_records([PROMPT])
         action = self.seed_unknown_nudge()
@@ -1544,7 +1859,7 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(len(self.ops.notifications), 1)
 
     def test_moot_nudge_frees_the_worker_for_relays(self):
-        # Live use: a stall nudge never reached the transcript, the workers
+        # Live example-repo #2393/#2394: a stall nudge never reached the transcript, the workers
         # carried on, and every later relay was refused as "Previous action delivery is unknown".
         self.seed_records([PROMPT])
         nudge = self.seed_unknown_nudge()
@@ -1631,7 +1946,7 @@ class WatchTests(unittest.TestCase):
         self.assertNotEqual(action.get("status"), "failed")
 
     def test_declined_form_interrupt_ends_the_turn_so_relay_can_deliver(self):
-        # Live: norm-308, 2026-10-09. The user pressed Esc on a four-tab form; the transcript ended with
+        # Live: norm-308, 2026-10-09. Drew pressed Esc on a four-tab form; the transcript ended with
         # the rejected tool_result and "[Request interrupted by user for tool use]", and the worker
         # stayed running, so relay refused it.
         declined = [json.loads(line) for line in
@@ -1643,7 +1958,7 @@ class WatchTests(unittest.TestCase):
         worker = registry.load()["workers"]["worker"]
         self.assertEqual(worker["state"], "ended_without_proof")
         self.ops.visible = "❯ "
-        action = actions.relay("worker", "The user's answers", state_token=worker["state_token"], ops=self.ops)
+        action = actions.relay("worker", "Drew's answers", state_token=worker["state_token"], ops=self.ops)
         self.assertNotEqual(action.get("status"), "failed")
         self.assertTrue(self.ops.sends)
         # A prompt after the interrupt is a new turn again.
@@ -1765,7 +2080,7 @@ class WatchTests(unittest.TestCase):
         self.ops.herdr = herdr
 
     def test_relay_dismiss_form_closes_a_multiselect_form_then_prompts_the_answer(self):
-        # Live 2026-10-19 (norm #330): a multi-select form needed the user to press Esc by hand.
+        # Live 2026-10-19 (norm #330): a multi-select form needed Drew to press Esc by hand.
         self.open_multiselect()
         with self.assertRaisesRegex(actions.ActionError, "--dismiss-form"):
             actions.relay("worker", "Sources A and C", state_token="form-token", ops=self.ops)
@@ -1901,8 +2216,232 @@ class WatchTests(unittest.TestCase):
         self.assertFalse([event for event in polled if event["kind"] in {"worker_state", "delivery_unknown"}])
         self.assertFalse(self.ops.verify_calls)
 
+    def form_on_an_idle_pane(self):
+        # C15 funder-question-collection, 2026-11-30 (Claude Code 2.1.333, herdr 0.9.5): the form is
+        # on screen, the transcript has no record of it yet, and herdr reads the pane done (✳ title).
+        self.ops.statuses["worker"] = "done_form"
+        self.ops.visible = (FIXTURES / "screen-form-herdr-idle.txt").read_text(encoding="utf-8")
+
+    def test_a_form_reasked_after_a_relay_to_an_ended_worker_is_a_question_that_dismiss_relays(self):
+        # The coordinator relays "re-ask this exact question as a question form" to a worker that
+        # ended on a plain-text decision. The form it opens must wake follow, and --dismiss-form must
+        # be accepted; the watcher had settled the turn ended_without_proof again.
+        self.set_state("ended_without_proof", state_token="ended-token", adhoc=True, typed_prompts=[])
+        self.seed_records([PROMPT, END])
+        self.ops.statuses["worker"] = "done"
+        sent = actions.relay("worker", "Re-ask this exact question as a question form.",
+                             state_token="ended-token", ops=self.ops)
+        self.assertEqual(sent["status"], "delivered")
+        self.assertEqual(actions.worker_named("worker")["state"], "running")
+        self.form_on_an_idle_pane()
+        start = time.time()
+        # The form is raised at the first poll that sees it, not only once the turn has gone quiet.
+        events = [*watch.poll_once(ops=self.ops, now=start + 1), *watch.poll_once(ops=self.ops, now=start + 300)]
+        (event,) = [event for event in events if event["kind"] == "worker_state"]
+        self.assertEqual(event["payload"]["state"], "question")
+        token = event["payload"]["state_token"]
+        self.assertNotIn(token, {"ended-token", sent["state_token"]})
+        self.assertTrue(registry.event_actionable(event))
+        self.assertIn("[Lint counts] The funder-question build", event["payload"]["question_text"])
+        self.assertFalse(self.ops.verify_calls)
+        original = self.ops.herdr
+
+        def herdr(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if args[:2] == ("agent", "send-keys") and args[3] == "esc":
+                self.ops.visible = (FIXTURES / "herdr-agent-read-visible.txt").read_text(encoding="utf-8")
+            return result
+
+        self.ops.herdr = herdr
+        self.ops.sends.clear()
+        action = actions.relay("worker", "Approve the count edit.", state_token=token, ops=self.ops,
+                               dismiss_form=True)
+        self.assertEqual(self.ops.sends, [("agent", "send-keys", "worker", "esc"),
+                                          ("agent", "prompt", "worker", "Approve the count edit.")])
+        self.assertEqual(action["status"], "delivered")
+        self.assertEqual(action["transport"], "dismiss")
+
+    def test_dismiss_on_an_idle_pane_sends_no_answer_while_the_screen_is_unreadable(self):
+        # GLM review 2026-11-30: an unreadable screen after Esc must not count as a closed form.
+        self.seed_records([PROMPT, TOOL])
+        self.set_state("question", state_token="form-token", adhoc=True)
+        self.form_on_an_idle_pane()
+        original = self.ops.herdr
+
+        def herdr(*args, **kwargs):
+            if args[:2] == ("agent", "read") and self.ops.sends:
+                return actions.adapters.CommandResult(False, 1, "", "pane read failed")
+            return original(*args, **kwargs)
+
+        self.ops.herdr = herdr
+        with mock.patch.object(actions, "DISMISS_TIMEOUT", 0.3):
+            action = actions.relay("worker", "Approve the count edit.", state_token="form-token",
+                                   ops=self.ops, dismiss_form=True)
+        self.assertEqual(self.ops.sends, [("agent", "send-keys", "worker", "esc")])
+        self.assertEqual(action["status"], "failed")
+        self.assertIn("did not close in time", action["reason"])
+
+    def test_a_form_on_an_idle_pane_mid_turn_is_a_question(self):
+        # The same producer state inside a running turn (the C15 "Lint counts" form).
+        self.set_state("running", adhoc=True)
+        self.seed_records([PROMPT, TOOL, RESULT])
+        self.form_on_an_idle_pane()
+        events = watch.poll_once(ops=self.ops, now=500)
+        (event,) = [event for event in events if event["kind"] == "worker_state"]
+        self.assertEqual(event["payload"]["state"], "question")
+        # Without a form on screen the same idle pane still ends the turn.
+        self.set_state("running", adhoc=True)
+        self.ops.visible = (FIXTURES / "herdr-agent-read-visible.txt").read_text(encoding="utf-8")
+        watch.poll_once(ops=self.ops, now=600)
+        self.assertEqual(actions.worker_named("worker")["state"], "ended_without_proof")
+
+    def test_settled_worker_reopens_on_a_pending_prompt_with_a_form_on_an_idle_pane(self):
+        filler = next(r for r in fixtures.RECORDS if r.get("type") not in {"user", "assistant"})
+        self.set_state("awaiting_merge", state_token="settled-form", adhoc=True, typed_prompts=[])
+        self.seed_records([PROMPT, END])
+        self.ops.write("session-1", [PROMPT, filler], append=True)
+        self.form_on_an_idle_pane()
+        watch._SETTLED_PROBES.clear()
+        watch.poll_once(ops=self.ops, now=100)
+        self.assertEqual(actions.worker_named("worker")["state"], "running")
+
+    def handback(self, agent_id="a3dd871e91e0b65ec"):
+        # Shape of Claude Code 2.1.333's record for a background subagent's report (example-repo
+        # c5-planning-broad-brush, 2026-12-01): a meta peer message from the subagent's task id.
+        body = "[Subagent hand-back] The text below is the final report of a subagent this session started."
+        record = copy.deepcopy(PROMPT)
+        record["message"]["content"] = (f'Another Claude session sent a message:\n<agent-message from="{agent_id}">\n'
+                                        f"{body}\n</agent-message>")
+        record.update(isMeta=True, promptSource="system", turnOrigin="peer", promptId="handback-prompt",
+                      origin={"kind": "peer", "from": agent_id, "senderTaskId": agent_id, "body": body,
+                              "handback": True, "name": "general-purpose"})
+        return record
+
+    def task_notice(self, tool_id="bg-1"):
+        # Shape of the same release's user record for a finished background task.
+        record = copy.deepcopy(PROMPT)
+        record["message"]["content"] = background_notification(tool_id)["message"]["content"]
+        record.update(promptSource="system", turnOrigin="task_notification", promptId="notice-prompt",
+                      origin={"kind": "task-notification", "producer": "session-task", "runId": "run-1"})
+        return record
+
+    def test_a_settled_adhoc_worker_reopens_when_its_own_background_work_starts_a_turn(self):
+        # c5-c-one-map, 2026-11-30: settled ended_without_proof at 10:07, then a subagent's hand-back
+        # started a turn that launched two more subagents. Nine hours of turns followed, forms and a
+        # plain-text "Confirm and I'll write ..." among them (c9-1786-recheck), and no event reached
+        # the coordinator: a notice never counted as the worker taking up a prompt.
+        for name, notice in (("hand-back", self.handback()), ("task notice", self.task_notice())):
+            with self.subTest(notice=name):
+                self.set_state("ended_without_proof", state_token="settled-token", adhoc=True, typed_prompts=[])
+                self.seed_records([PROMPT, END])
+                self.ops.statuses["worker"] = "working"
+                self.ops.write("session-1", [notice, TOOL], append=True)
+                watch._SETTLED_PROBES.clear()
+                watch.poll_once(ops=self.ops, now=100)
+                worker = actions.worker_named("worker")
+                self.assertEqual(worker["state"], "running")
+                self.assertEqual(worker["reason"], "background work reported back")
+                self.assertNotIn("typed_turn", worker)
+                self.ops.statuses["worker"] = "done"
+                self.ops.write("session-1", [RESULT, self.end_saying("Confirm and I'll write the plan next.")],
+                               append=True)
+                events = watch.poll_once(ops=self.ops, now=101)
+                (event,) = [event for event in events if event["kind"] == "worker_state"]
+                self.assertEqual(event["payload"]["state"], "ended_without_proof")
+                self.assertEqual(event["payload"]["final_message"], "Confirm and I'll write the plan next.")
+                self.assertTrue(registry.event_actionable(event))
+                self.assertFalse(self.ops.sends)
+
+    def test_a_settled_adhoc_worker_raises_a_form_its_background_work_led_to(self):
+        # c5-planning-broad-brush, 2026-12-02 01:13: a hand-back started a turn that went straight to
+        # a form for the coordinator; the transcript holds nothing after the hand-back until the form
+        # is answered, and the form waited 379 minutes.
+        filler = next(r for r in fixtures.RECORDS if r.get("type") not in {"user", "assistant"})
+        self.set_state("ended_without_proof", state_token="settled-token", adhoc=True, typed_prompts=[])
+        self.seed_records([PROMPT, END])
+        self.ops.write("session-1", [self.handback(), filler], append=True)
+        self.form_on_an_idle_pane()
+        watch._SETTLED_PROBES.clear()
+        watch.poll_once(ops=self.ops, now=100)
+        self.assertEqual(actions.worker_named("worker")["state"], "running")
+        events = watch.poll_once(ops=self.ops, now=400)
+        (event,) = [event for event in events if event["kind"] == "worker_state"]
+        self.assertEqual(event["payload"]["state"], "question")
+        self.assertTrue(registry.event_actionable(event))
+
+    def test_an_untaken_notice_leaves_a_settled_worker_settled(self):
+        # herdr reads "working" while Claude Code waits on a background subagent (c5-planning-broad-brush,
+        # 2026-12-02 08:00): a notice with no reply yet is not the worker back at work, and done and
+        # awaiting_merge workers still never reopen on a notice.
+        filler = next(r for r in fixtures.RECORDS if r.get("type") not in {"user", "assistant"})
+        for state, adhoc, records in (("ended_without_proof", True, [self.handback(), filler]),
+                                      ("done", False, [self.handback(), TOOL]),
+                                      ("awaiting_merge", True, [self.task_notice(), TOOL])):
+            with self.subTest(state=state):
+                self.set_state(state, state_token=f"{state}-token", adhoc=adhoc, typed_prompts=[])
+                self.seed_records([PROMPT, END])
+                self.ops.statuses["worker"] = "working"
+                self.ops.write("session-1", records, append=True)
+                watch._SETTLED_PROBES.clear()
+                watch.poll_once(ops=self.ops, now=100)
+                self.assertEqual(actions.worker_named("worker")["state"], state)
+
+    def test_a_form_on_a_pane_herdr_reads_idle_is_a_question_before_the_turn_goes_quiet(self):
+        # The #43 check ran only once a turn read finished or stalled. herdr reads a viewed pane idle,
+        # and a form opened within two minutes of the last transcript write reads "running": the form
+        # waited for the 20-minute stall (c5-b2-talk-it-through, 2026-11-29 18:28, 12 minutes unseen).
+        for status in ("idle", "done"):
+            with self.subTest(status=status):
+                self.set_state("running", state_token=f"running-{status}", adhoc=True)
+                self.seed_records([PROMPT, TOOL, RESULT])
+                registry.update(lambda doc: doc["workers"]["worker"].update(last_growth_at=490))
+                self.ops.statuses["worker"] = status
+                self.ops.visible = (FIXTURES / "screen-form-herdr-idle.txt").read_text(encoding="utf-8")
+                events = watch.poll_once(ops=self.ops, now=500)
+                (event,) = [event for event in events if event["kind"] == "worker_state"]
+                self.assertEqual(event["payload"]["state"], "question")
+
+    def test_a_raised_question_stays_a_question_while_its_form_is_on_screen(self):
+        # c5-planning-broad-brush 2026-12-01 15:08, 15:12, 15:17 and three c9 forms on 11-26: the worker
+        # was raised as a question, then read "running" two to five minutes later with the form still
+        # open, so the coordinator took it for working until the form went quiet.
+        for status in ("idle", "done"):
+            with self.subTest(status=status):
+                self.set_state("question", state_token=f"question-{status}", adhoc=True,
+                               question_text="Form (from the worker's screen): ...")
+                self.seed_records([PROMPT, TOOL, RESULT])
+                registry.update(lambda doc: doc["workers"]["worker"].update(last_growth_at=490))
+                self.ops.statuses["worker"] = status
+                self.ops.visible = (FIXTURES / "screen-form-herdr-idle.txt").read_text(encoding="utf-8")
+                events = watch.poll_once(ops=self.ops, now=500)
+                self.assertFalse([event for event in events if event["kind"] == "worker_state"])
+                self.assertEqual(actions.worker_named("worker")["state"], "question")
+                # Once the form is gone from the screen the worker is running again.
+                self.ops.visible = (FIXTURES / "herdr-agent-read-visible.txt").read_text(encoding="utf-8")
+                watch.poll_once(ops=self.ops, now=501)
+                self.assertEqual(actions.worker_named("worker")["state"], "running")
+
+    def test_screen_shows_form_only_for_a_live_form(self):
+        live = (FIXTURES / "screen-form-herdr-idle.txt").read_text(encoding="utf-8")
+        self.assertTrue(actions.screen_shows_form(live))
+        self.assertTrue(actions.screen_shows_form((FIXTURES / "screen-form-reasked.txt").read_text(encoding="utf-8")))
+        prompt = (FIXTURES / "herdr-agent-read-visible.txt").read_text(encoding="utf-8")
+        self.assertFalse(actions.screen_shows_form(prompt))
+        # A form left in scrollback above later output is not open.
+        self.assertFalse(actions.screen_shows_form(live + "\n" + prompt))
+        # The side panel's │ column is dropped; the options read cleanly.
+        lines = actions.screen_form_lines(live)
+        self.assertEqual(lines[2], "  1. Approve the count edit (Recommended): I change only those three numbers plus "
+                                   "one comment line, add the policy-change label to the draft PR, then push and open "
+                                   "it. You may need to allow the Edit when the permission prompt appears.")
+        self.assertEqual(len(lines), 5)
+        self.assertNotIn("│", "".join(lines))
+        # A rule drawn right after a real option, with the panel edge on it, is not option text.
+        ruled = live.replace("  2. I'll make the edit myself", "─" * 40 + "│\n  2. I'll make the edit myself")
+        self.assertEqual(actions.screen_form_lines(ruled)[2], lines[2])
+
     def test_ended_worker_after_a_dismissed_form_reports_the_form(self):
-        # the user pressed Esc on #330's multi-select form; the event said the final message was missing.
+        # Drew pressed Esc on #330's multi-select form; the event said the final message was missing.
         for fixture in ("dismissed-multiselect-form.jsonl", "declined-compound-form-interrupt.jsonl"):
             with self.subTest(fixture=fixture):
                 records = [json.loads(line) for line in
@@ -1960,7 +2499,7 @@ class WatchTests(unittest.TestCase):
         self.assertFalse(registry.load()["actions"])
 
     def test_question_worker_is_never_stalled_or_nudged(self):
-        # Live: taste-swipe #39 went question -> stalled while its form waited on the user,
+        # Live: example-app #39 went question -> stalled while its form waited on Drew,
         # with herdr not reporting the pane as blocked. The open form is in the transcript.
         ask = json.loads((FIXTURES / "askuserquestion-before-answer.jsonl").read_text(encoding="utf-8").splitlines()[0])
         self.seed_records([PROMPT, ask])
@@ -1986,11 +2525,11 @@ class WatchTests(unittest.TestCase):
         registry.update(lambda doc: doc["config"].update(cap=1))
         self.queue()
         self.add_worker("relay", state="ended_without_proof", session="relay-session", issue=3)
-        actions.relay("relay", "The user says continue", state_token="relay-state", ops=self.ops)
+        actions.relay("relay", "Drew says continue", state_token="relay-state", ops=self.ops)
         self.assertEqual(registry.load()["workers"]["relay"]["state"], "relay_pending")
         with mock.patch.object(start, "_run_worker", side_effect=self.finish_start) as starter:
             watch.poll_once(ops=self.ops, now=100)
-            self.assertEqual(self.ops.sends[0][2:], ("relay", "The user says continue"))
+            self.assertEqual(self.ops.sends[0][2:], ("relay", "Drew says continue"))
             self.assertEqual(starter.call_count, 0)
             self.assertEqual(len(registry.load()["queue"]), 1)
             actions.change_worker("relay", "done")
@@ -2040,7 +2579,7 @@ class WatchTests(unittest.TestCase):
         self.set_state("question", state_token="q1")
         self.ops.statuses["worker"] = "blocked"
         self.ops.error = "timeout"
-        answer = "The user's exact answer"
+        answer = "Drew's exact answer"
         action = actions.relay("worker", answer, state_token="q1", ops=self.ops)
         self.assertEqual(action["status"], "delivery_unknown")
         watch._notify_events(self.ops)
@@ -2394,6 +2933,111 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(poll.call_count, 10)
         self.assertFalse(any(e["kind"] == "watcher_exit" for e in registry.read_events(0)))
 
+    @unittest.skipIf(sys.platform == "win32", "in-place exec is POSIX only")
+    def test_watcher_reexecs_once_its_code_change_holds_for_a_poll(self):
+        # Watcher pid 74051 ran the code of 2026-11-28 11:26 until Drew killed it on 2026-12-02,
+        # through the merges of #36 to #46: follow restarted on a code change, the watcher never did.
+        held = []
+
+        def reexec():
+            held.append((watch._HELD_LOCK.get("fd"), watch.lock_held()))
+            raise KeyboardInterrupt
+
+        for signatures, polls in ((["a", "a", "b", "b"], 3),           # changed, then steady: restart
+                                  (["a", "b", "c", "c"], 3),           # still being written: wait
+                                  (["a", "b", "a", "a", "a"], None)):  # changed back: no restart
+            with self.subTest(signatures=signatures):
+                held.clear()
+                stop = [KeyboardInterrupt] if polls is None else []
+                with mock.patch.object(lanes, "code_signature", side_effect=signatures), \
+                        mock.patch.object(watch, "poll_once", side_effect=[None] * 4 + stop) as poll, \
+                        mock.patch.object(watch, "_reexec", side_effect=reexec), \
+                        mock.patch.object(watch.time, "sleep"):
+                    self.assertEqual(watch.run(ops=self.ops), 0)
+                if polls is None:
+                    self.assertEqual(held, [])
+                else:
+                    self.assertEqual(poll.call_count, polls)
+                    ((fd, locked),) = held
+                    self.assertIsInstance(fd, int)
+                    self.assertTrue(locked)  # the lock never drops, so follow opens no watcher_lost hold
+                self.assertFalse([e for e in registry.read_events(0)
+                                  if e["kind"] in {"watcher_lost", "watcher_exit", "technical_problem"}])
+                self.assertFalse(registry.load()["holds"])
+                self.assertFalse(watch.lock_held())
+
+    @unittest.skipIf(sys.platform == "win32", "in-place exec is POSIX only")
+    def test_a_refused_restart_is_tried_once_and_the_watcher_keeps_running(self):
+        # exec can fail (an interpreter upgraded out from under the watcher): one event, no retry
+        # every two polls, and the lock's descriptor is no longer handed to children.
+        inheritable = []
+
+        def refuse():
+            os.set_inheritable(watch._HELD_LOCK["fd"], True)
+            raise OSError(2, "No such file or directory")
+
+        def poll(**kwargs):
+            inheritable.append(os.get_inheritable(watch._HELD_LOCK["fd"]))
+            if len(inheritable) == 9:
+                raise KeyboardInterrupt
+
+        with mock.patch.object(lanes, "code_signature", side_effect=["a", *["b"] * 9]), \
+                mock.patch.object(watch, "poll_once", side_effect=poll), \
+                mock.patch.object(watch, "_reexec", side_effect=refuse) as reexec, \
+                mock.patch.object(watch.time, "sleep"), mock.patch("traceback.print_exc"):
+            self.assertEqual(watch.run(ops=self.ops), 0)
+        reexec.assert_called_once()
+        self.assertEqual(len(inheritable), 9)
+        self.assertFalse(any(inheritable))
+        self.assertEqual([e["kind"] for e in registry.read_events(0)], ["technical_problem"])
+        log = (registry._home() / "watcher.log").read_text(encoding="utf-8")
+        self.assertIn("in-place restart failed", log)
+        self.assertNotIn("restarted in place", log)  # so SKILL.md's gate sends Drew the manual restart
+        self.assertFalse(watch.lock_held())
+
+    @unittest.skipIf(sys.platform == "win32", "in-place exec is POSIX only")
+    def test_reexec_keeps_the_pid_and_the_lock_without_a_gap(self):
+        # The premise of the in-place restart: flock belongs to the open file, which an inherited
+        # descriptor carries through exec, so no other process can take the lock in between.
+        scripts = Path(watch.__file__).resolve().parent
+        child = Path(self.temp.name) / "child.py"
+        child.write_text(
+            "import json, os, sys\n"
+            f"sys.path.insert(0, {str(scripts)!r})\n"
+            "import watch\n"
+            "assert sys.argv[1:3] == ['run', '--lock-fd'], sys.argv\n"
+            "fd = int(sys.argv[3])\n"
+            "held_through_exec = watch.lock_held()\n"
+            "def poll_once(**kwargs):\n"
+            "    print(json.dumps({'pid': os.getpid(), 'held_through_exec': held_through_exec,\n"
+            "                      'held': watch._HELD_LOCK.get('fd') == fd,\n"
+            "                      'inheritable': os.get_inheritable(fd)}))\n"
+            "    raise KeyboardInterrupt\n"
+            "watch.poll_once = poll_once\n"
+            "assert watch.run(lock_fd=fd) == 0\n"
+            "log = (watch.registry._home() / 'watcher.log').read_text(encoding='utf-8')\n"
+            "print(json.dumps({'released': not watch.lock_held(), 'logged': 'restarted in place' in log}))\n",
+            encoding="utf-8")
+        driver = Path(self.temp.name) / "driver.py"
+        driver.write_text(
+            "import os, sys\n"
+            f"sys.path.insert(0, {str(scripts)!r})\n"
+            "import watch\n"
+            "with watch.watcher_lock() as acquired:\n"
+            "    assert acquired\n"
+            "    print(os.getpid(), flush=True)\n"
+            "    watch._reexec(argv=[sys.executable, sys.argv[1], 'run', '--lock-fd'])\n", encoding="utf-8")
+        result = subprocess.run([sys.executable, str(driver), str(child)], capture_output=True, text=True,
+                                timeout=60, env={**os.environ, "HERDR_COORD_HOME": str(registry._home())})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pid, inside, after = result.stdout.splitlines()
+        # Same pid, the lock never free, and the new image keeps its descriptor from its own children.
+        self.assertEqual(json.loads(inside), {"pid": int(pid), "held_through_exec": True, "held": True,
+                                              "inheritable": False})
+        # The confirmation SKILL.md gates on is written only by the new image.
+        self.assertEqual(json.loads(after), {"released": True, "logged": True})
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows detached process flags")
     def test_launch_flags_executable_log_handles_and_breakaway_failure(self):
         with mock.patch.object(watch.subprocess, "Popen", return_value=mock.Mock(pid=123)) as popen:
             result = watch.launch()
@@ -2424,6 +3068,63 @@ class WatchTests(unittest.TestCase):
         self.assertIsNone(registry.load()["lanes"][lane]["follow_lease"])
         return code, output.getvalue()
 
+    def skill_root(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "scripts").mkdir()
+        (root / "SKILL.md").write_text("version one\n", encoding="utf-8")
+        self.enterContext(mock.patch.object(lanes, "SKILL_ROOT", root))
+        return root / "SKILL.md"
+
+    def test_follow_wake_does_not_wake_when_skill_file_changes(self):
+        skill = self.skill_root()
+        self.assertEqual(self.wake_once(sleeps=1), (0, ""))
+        skill.write_text("version two\n", encoding="utf-8")
+        self.assertEqual(self.wake_once(sleeps=1), (0, ""))
+        question = registry.append_event("worker_state", {"state": "question"})
+        code, output = self.wake_once()
+        self.assertEqual(code, 0)
+        lines = [json.loads(line) for line in output.splitlines()]
+        self.assertEqual([line.get("seq", line.get("kind")) for line in lines], [question])
+
+    def test_follow_stops_when_its_own_code_changes_without_dropping_events(self):
+        question = registry.append_event("worker_state", {"state": "question"})
+        # Already woken a moment ago, so this pass prints nothing before the code check.
+        registry.update(lambda doc: doc["lanes"]["main"].update(
+            woken_through=question, woken_at=time.time(), woken_by=None))
+        for wake in (True, False):
+            with self.subTest(wake=wake), \
+                    mock.patch.object(lanes, "code_signature", side_effect=["old", "new"]), \
+                    mock.patch.object(watch, "watcher_alive", return_value=True), \
+                    mock.patch.object(watch, "watcher_slow", return_value=False), \
+                    mock.patch.object(watch.time, "sleep") as sleep, \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+                self.assertEqual(watch.follow(wake=wake, quiet=True), 0)
+            sleep.assert_not_called()
+            lines = [json.loads(line) for line in output.getvalue().splitlines()]
+            self.assertEqual(lines[-1], {"state": "stopped", "reason": "code_changed",
+                                         "detail": "follow's code changed on disk; start follow again"})
+            self.assertEqual(registry.load()["lanes"]["main"]["ack_seq"], 0)
+            self.assertIsNone(registry.load()["lanes"]["main"]["follow_lease"])
+        # The relaunched follow, once the wake window has passed, still delivers the question.
+        registry.update(lambda doc: doc["lanes"]["main"].update(woken_at=0))
+        code, output = self.wake_once()
+        self.assertEqual([json.loads(line)["seq"] for line in output.splitlines()], [question])
+
+    def test_follow_wake_skips_events_of_a_worker_cleaned_since(self):
+        # c7 W15, 2026-11-25: it settled one second before its abandon, and that settle woke follow.
+        worker_id = self.worker["worker_id"]
+        settled = registry.append_event("worker_state", {
+            "worker_id": worker_id, "state": "waiting_background", "final_message": "Done, or wait?"})
+        registry.update(lambda doc: doc["workers"][worker_id].update(state="cleaned"))
+        cleaned = registry.append_event("worker_cleaned", {"worker_id": worker_id})
+        self.assertEqual(self.wake_once(sleeps=1), (0, ""))
+        self.assertEqual(registry.load()["lanes"]["main"]["ack_seq"], cleaned)
+        self.assertLess(settled, cleaned)
+        # Another worker's event still wakes.
+        other = registry.append_event("worker_state", {"worker_id": "other", "state": "question"})
+        code, output = self.wake_once()
+        self.assertEqual((code, json.loads(output)["seq"]), (0, other))
+
     def test_follow_wake_acks_only_leading_known_bookkeeping_without_printing(self):
         kinds = ("worker_starting", "worker_phase", "session_discovered", "entry_action_recorded",
                  "action_delivered", "session_changed", "watcher_slow", "holds_cleared",
@@ -2443,6 +3144,22 @@ class WatchTests(unittest.TestCase):
         current = registry.load()["lanes"]["main"]
         self.assertEqual(current["ack_seq"], last)
         self.assertNotIn("woken_through", current)
+
+    def test_follow_wake_acks_the_coordinators_own_records_without_unknown_event(self):
+        # C2, 2026-11-29: seq 16091 (c2-workflow) and 16116 (c15-semantics) woke follow --wake
+        # as unknown_event right after a relay recorded its action.
+        worker_id = self.worker["worker_id"]
+        for kind, payload in (
+                ("action_recorded", {"id": "a1", "worker_id": worker_id, "kind": "relay",
+                                     "status": "pending"}),
+                ("issue_queued", {"worker_id": worker_id, "issue": 7, "state": "queued"}),
+                ("entry_resent", {"worker_id": worker_id, "action_id": "a1"})):
+            with self.subTest(kind=kind):
+                seq = registry.append_event(kind, payload)
+                self.assertEqual(self.wake_once(sleeps=1), (0, ""))
+                current = registry.load()["lanes"]["main"]
+                self.assertEqual(current["ack_seq"], seq)
+                self.assertNotIn("woken_through", current)
 
     def test_follow_wake_acks_another_lanes_unattended_alert_but_wakes_for_its_own(self):
         other = registry.append_event("lane_unattended", {"lane": "seo", "ts": 1})
@@ -2533,9 +3250,12 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertEqual(json.loads(output)["seq"], question)
 
-    def test_follow_wake_waiting_background_requires_final_message(self):
+    def test_follow_wake_waiting_background_requires_a_question(self):
         registry.append_event("worker_state", {"state": "waiting_background"})
-        empty = registry.append_event("worker_state", {"state": "waiting_background", "final_message": ""})
+        registry.append_event("worker_state", {"state": "waiting_background", "final_message": ""})
+        empty = registry.append_event("worker_state", {
+            "state": "waiting_background",
+            "final_message": "The learnings report is saved. Still waiting on the correctness reviewer."})
         self.assertEqual(self.wake_once(sleeps=1), (0, ""))
         self.assertEqual(registry.load()["lanes"]["main"]["ack_seq"], empty)
         asked = registry.append_event("worker_state", {"state": "waiting_background", "final_message": "A or B?"})
@@ -2544,6 +3264,16 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(json.loads(output)["seq"], asked)
         self.assertEqual(json.loads(output)["payload"]["final_message"], "A or B?")
         self.assertEqual(registry.load()["lanes"]["main"]["ack_seq"], empty)
+        # The wait ending (its work reported, or its timeout) emits a settled state, and that wakes.
+        registry.ack(asked)
+        quiet = registry.append_event("worker_state", {
+            "state": "waiting_background", "final_message": "Waiting on the build."})
+        expired = registry.append_event("worker_state", {
+            "state": "ended_without_proof", "final_message": "Waiting on the build."})
+        code, output = self.wake_once()
+        self.assertEqual(code, 0)
+        self.assertEqual([json.loads(line)["seq"] for line in output.splitlines()], [expired])
+        self.assertEqual(registry.load()["lanes"]["main"]["ack_seq"], quiet)
 
     def test_follow_wake_keeps_polling_until_a_new_actionable_event(self):
         old = registry.append_event("worker_state", {"state": "question"})
@@ -2565,6 +3295,46 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(current["ack_seq"], 0)
         self.assertEqual(current["woken_through"], old + 2)
         self.assertIsNone(current["follow_lease"])
+
+    def test_follow_wake_runs_closeout_and_wakes_only_for_what_it_changed(self):
+        news = [{"agent_name": "c2-a", "cleaned": True, "pr": 77}]
+        with mock.patch.object(watch, "watcher_alive", return_value=True), \
+                mock.patch.object(watch, "watcher_slow", return_value=False), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+            beats = []
+
+            def closeout(beat):
+                with mock.patch.object(watch, "_follow_heartbeat", side_effect=lambda *a, **k: beats.append(a)):
+                    beat()
+                return news
+
+            self.assertEqual(watch.follow(wake=True, interval=0.25, closeout=closeout), 0)
+        self.assertEqual([lane for lane, _ in beats], ["main"])  # closeout keeps the lease fresh
+        self.assertEqual(json.loads(output.getvalue()), {"state": "closeout", "results": news})
+        self.assertIsNone(registry.load()["lanes"]["main"]["follow_lease"])
+        # Nothing changed, or closeout failed: follow keeps waiting, rerunning closeout only every
+        # CLOSEOUT_SECONDS, until an actionable event wakes it.
+        clock = iter([1000.0, 1001.0, 1000.0 + watch.CLOSEOUT_SECONDS, 1000.0 + watch.CLOSEOUT_SECONDS + 1])
+        runs = []
+
+        def closeout(beat):
+            runs.append(True)
+            if len(runs) == 1:
+                raise OSError("gh is down")
+            return []
+
+        def next_poll(interval):
+            if len(runs) == 2:
+                registry.append_event("worker_state", {"state": "question"})
+
+        with mock.patch.object(watch, "watcher_alive", return_value=True), \
+                mock.patch.object(watch, "watcher_slow", return_value=False), \
+                mock.patch.object(watch.time, "time", side_effect=lambda: next(clock, 2000.0)), \
+                mock.patch.object(watch.time, "sleep", side_effect=next_poll), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+            self.assertEqual(watch.follow(wake=True, interval=0.25, closeout=closeout), 0)
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(json.loads(output.getvalue())["payload"], {"state": "question"})
 
     def test_follow_wake_tracks_each_lane_independently(self):
         self.seo_worker()
@@ -2633,7 +3403,7 @@ class WatchTests(unittest.TestCase):
         with mock.patch.object(watch, "follow", return_value=0) as follow:
             self.assertEqual(herdr_coord.main(["follow", "--wake", "--compact", "--interval", "0.25"]), 0)
         follow.assert_called_once_with(interval=0.25, lane="main", context=self.outside_context(),
-                                       wake=True, compact=True)
+                                       wake=True, compact=True, closeout=mock.ANY)
 
     def test_follow_compact_projects_metadata_and_omits_prose(self):
         metadata = {"issue": 21, "state": "question", "agent_name": "repo-21-abcd",
@@ -2696,6 +3466,7 @@ class WatchTests(unittest.TestCase):
         registry.append_event("worker_state", {"state": "in_tool"})
         registry.append_event("worker_state", {"state": "waiting_background"})
         registry.append_event("worker_state", {"state": "waiting_background", "final_message": ""})
+        registry.append_event("worker_state", {"state": "waiting_background", "final_message": "Waiting on the build."})
         registry.append_event("worker_state", {"state": "running", "final_message": "Still going"})
         asked = registry.append_event("worker_state", {"state": "waiting_background", "final_message": "A or B?"})
         phase = registry.append_event("worker_phase", {"state": "running"})
@@ -3000,6 +3771,21 @@ class WatchTests(unittest.TestCase):
         self.assertIn("already exited", output.getvalue())
         self.assertIsNone(registry.load()["lanes"]["main"].get("follow_lease"))
 
+    def test_follow_with_posix_reaper_parent_takes_no_lease(self):
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(watch.os, "getppid", return_value=1), \
+                mock.patch.object(start, "_process_identity", return_value={"pid": 1, "created": 1}) as probe, \
+                mock.patch.object(watch, "_claim_follow", side_effect=AssertionError("orphan must not claim a lease")) as claim, \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+            self.assertEqual(watch.follow(), 0)
+        self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()], [{
+            "state": "stopped",
+            "detail": "follow's launching process already exited; lease not taken",
+        }])
+        probe.assert_not_called()
+        claim.assert_not_called()
+        self.assertIsNone(registry.load()["lanes"]["main"].get("follow_lease"))
+
     def test_follow_skips_parent_checks_when_initial_identity_is_unreadable(self):
         for identity in (OSError("access denied"),):
             with self.subTest(identity=identity), \
@@ -3209,7 +3995,7 @@ class WatchTests(unittest.TestCase):
     def test_background_follow_exits_when_its_controller_pane_closes(self):
         self.seo_worker()
         ops = LaneOps()
-        ops.caller("w1", "boon-town", tab_label="seo", session="coordinator-session")
+        ops.caller("w1", "example-repo", tab_label="seo", session="coordinator-session")
 
         def close_pane():
             ops.panes["result"]["panes"] = [pane for pane in ops.panes["result"]["panes"]
@@ -3439,6 +4225,29 @@ class WatchTests(unittest.TestCase):
                     mock.patch("sys.stdout", new_callable=io.StringIO) as output:
                 self.assertEqual(herdr_coord.main(["status"]), 0)
             self.assertIn(f"lane: seo\tfollow={expected}\tunhandled=0", output.getvalue())
+
+    def test_status_lane_line_carries_the_brief_role(self):
+        # Drew 12-12: a roster of every coordinator, read from each brief's Role line.
+        self.seo_worker()
+        brief = repo_root.brief_path(registry._home(), "seo")
+        brief.parent.mkdir(parents=True, exist_ok=True)
+        for text, expected in (("# Lane seo\n\nRole: owns   search pages.\n", "\trole=owns search pages."),
+                               ("# Lane seo\n\n## Goal\n", None)):
+            brief.write_text(text, encoding="utf-8")
+            with mock.patch.object(watch, "watcher_alive", return_value=False), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+                self.assertEqual(herdr_coord.main(["status"]), 0)
+            line = next(row for row in output.getvalue().splitlines() if row.startswith("lane: seo\t"))
+            if expected:
+                self.assertIn(expected, line)
+            else:
+                self.assertNotIn("role=", line)
+        # C4, 12-13: relay needs --token, so status prints each worker's current token.
+        registry.update(lambda doc: doc["workers"]["worker"].update(state_token="tok-1"))
+        with mock.patch.object(watch, "watcher_alive", return_value=False), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+            self.assertEqual(herdr_coord.main(["status"]), 0)
+        self.assertTrue(any("\ttoken=tok-1" in row for row in output.getvalue().splitlines()))
 
     def unattended_poll(self, now):
         with mock.patch.object(watch, "_poll_worker"), mock.patch.object(watch, "_drain"):

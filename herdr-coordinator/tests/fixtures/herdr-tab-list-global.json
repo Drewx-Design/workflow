@@ -5,7 +5,7 @@
       {
         "agent_status": "idle",
         "focused": false,
-        "label": "Collaborator",
+        "label": "Colloborator",
         "number": 241,
         "pane_count": 1,
         "tab_id": "w1:t7H",
@@ -14,7 +14,7 @@
       {
         "agent_status": "done",
         "focused": false,
-        "label": "Collaborator 2",
+        "label": "Chris Colloborator",
         "number": 206,
         "pane_count": 1,
         "tab_id": "w1:t6E",
@@ -68,7 +68,7 @@
       {
         "agent_status": "idle",
         "focused": false,
-        "label": "mentions",
+        "label": "example-app mentions",
         "number": 281,
         "pane_count": 1,
         "tab_id": "w1:t8S",

@@ -30,9 +30,9 @@
 
 ● Running 1 shell command · 4m 2s…
   ⎿  $ until grep -qE "Tests |Unhandled|no tests"
-     /c/Users/user/AppData/Local/Temp/claude/C--Users-user-CodeProjects-taste-swipe-wt-issue
+     /c/Users/example-user/AppData/Local/Temp/claude/C--Users-example-user-CodeProjects-example-app-wt-issue
      -37/aac23e7e-0e1b-42e3-8227-1f3e0f44cc73/tasks/bkp2rbta9.output; do sleep 20; done; sleep
-     5; cat /c/Users/user/AppData/Local/Temp/claude/C--Users-user-CodeProjects… (3m 59s)
+     5; cat /c/Users/example-user/AppData/Local/Temp/claude/C--Users-example-user-CodeProjects… (3m 59s)
      (ctrl+b to run in background)
 
 ✢ Skedaddling… (2h 39m 48s · ↓ 87.0k tokens)

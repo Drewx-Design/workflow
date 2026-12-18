@@ -1,57 +1,67 @@
 # Adapting herdr-coordinator
 
-[Back to the tool overview](README.md). These are the assumptions and commands for adapting my Windows setup.
+[Back to the tool overview](README.md). These are the requirements, configuration knobs, and layout details for running `herdr-coordinator` in your own setup on **macOS, Linux, or Windows 11**.
 
 ## Requirements
 
-- Windows 11. This is the only platform it has run on, and some parts (detached watcher, logon task) are Windows-specific.
-- herdr 0.9.4 or later, with Claude Code sessions running inside it (`HERDR_ENV=1`).
-- Claude Code with auto mode, on a model that supports it (Haiku does not).
-- Python 3.10 or later (developed on 3.14), `git`, and an authenticated `gh`.
-- Issues name their entry command, either as a label (`ce:work`, `ce:debug`, `ce:lfg`, `ce:brainstorm`, `ce:strategy`) or as a `CE entry: /<command> <args>` line in the body. These map to the [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin) plugin's commands, which is what the workers run. Without that plugin, adapt the label map in `parse_entry_command` (`scripts/start.py`).
+- **macOS, Linux, or Windows 11.** OS differences (file locking, process liveness, detached watcher spawning, state paths) are isolated in [scripts/oscompat.py](scripts/oscompat.py).
+- **herdr 0.9.5+** with agent sessions running inside it (`HERDR_ENV=1`).
+- **Claude Code** (auto mode recommended) — coordinators themselves can also run on non-Claude agents such as Antigravity (`agy`).
+- **Python 3.10+**, `git`, and an authenticated `gh`. No third-party Python packages are required at runtime (`pytest` is optional for running the test suite; `python3 -m unittest discover -s tests -p "test_*.py"` also works).
+- **Entry commands:** Issues name their entry command either via a label (`ce:work`, `ce:debug`, `ce:lfg`, `ce:brainstorm`, `ce:strategy`, `ce:plan`) or a `CE entry: /<command> <args>` line in the body. These map to [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin) commands. If you use different slash commands, adapt `parse_entry_command` in [scripts/start.py](scripts/start.py).
 
 ## Install
 
-This folder is one tool in the `workflow` repository. Clone the repository anywhere, then link this folder into your Claude skills so `SKILL.md` finds its scripts at `~/.claude/skills/herdr-coordinator`:
+See the [Quickstart in README.md](README.md#quickstart-copy--use) for symlinking into `~/.claude/skills/herdr-coordinator`, configuring Claude Code permissions, linking the optional Insight panel plugin, and registering the macOS LaunchAgent or Windows logon task.
 
-```powershell
-git clone <this repo> "$HOME/CodeProjects/workflow"
-New-Item -ItemType Junction -Path "$HOME/.claude/skills/herdr-coordinator" -Target "$HOME/CodeProjects/workflow/herdr-coordinator"
+## Configuration
+
+Per-repository settings live in the repository's `registry.json` and are managed with:
+
+```bash
+hc="$HOME/.claude/skills/herdr-coordinator/scripts/herdr_coord.py"
+python3 "$hc" config show
+python3 "$hc" config set cap 4
+python3 "$hc" config set no_ci_repos "$HOME/CodeProjects/my-docs-repo"
 ```
 
-A `git pull` in the clone then updates the skill in place.
-
-1. In Claude Code, open `/permissions` → Allow and add `Bash(python *herdr_coord.py*)` and `PowerShell(python *herdr_coord.py*)`. Auto mode otherwise blocks the coordinator's commands. Check the saved rule: the UI has been seen to strip the `*`.
-2. Optional: to have watchers come back after a reboot, run `powershell -File scripts/install_logon_task.ps1`. It registers a "herdr coordinator watchers" task that relaunches them, each behind a hold, once herdr's server is up. Remove it with `-Remove`.
-3. Run the tests: `python -m unittest discover -s tests -p "test_*.py"` from this folder. They use temp directories and never start a real watcher.
-
-Then open a Claude Code session inside herdr in your repository and say "start #N". The skill loads from its description. Ask "what's the status?" at any time.
+Key settings:
+- `cap` (default `3`): max concurrent slot-holding workers across all lanes in a repository.
+- `permission_mode` (default `auto`): Claude permission mode for spawned workers.
+- `stall_after_seconds` (default `1200`): idle threshold before automatic nudge.
+- `no_ci_repos`: semicolon-separated repo paths whose PRs settle as done without CI checks after a 10-minute grace period.
+- `draft_guard_check`: check name that intentionally fails on draft PRs (e.g. `ci`), letting draft PRs settle cleanly once other checks pass.
+- `fill_command`, `fill_pr_brake` (default `4`), `fill_lane_cap` (default `3`): optional ready-list command for an automated `fixer` lane (see [references/fixer-lane.md](references/fixer-lane.md)).
 
 ## Layout
 
 | Path | Role |
 |---|---|
-| `scripts/herdr_coord.py` | Command line: `start`, `restart`, `launch-watcher`, `watch-run`, `follow`, `event`, `ack`, `status`, `nudge`, `relay`, `resume`, `handoff`, `lane bind`, `lane contact`, `go`, `cleanup`, `config`, `retire-legacy`; every command takes `--repo` |
-| `scripts/lanes.py` | Caller lane resolution from the herdr tab (`HERDR_TAB_ID`, `HERDR_PANE_ID`), session-owned tab bindings, and the herdr ownership snapshot |
-| `scripts/repo_root.py` | Repository resolution (git common dir) and per-repository state roots |
-| `scripts/start.py` | Start flow: entry-command parsing, cap and queue, recorded start phases, delivery and mode checks |
-| `scripts/watch.py` | Detached single-instance watcher, heartbeat, event follower, the worker state decision table |
-| `scripts/actions.py` | Recorded sends to workers: nudge, relay, resume, go |
-| `scripts/finish.py` | Done verification (PR and checks, "no CI", brainstorm artifact) and safe cleanup |
-| `scripts/transcript.py` | Transcript discovery by session id and state classification |
-| `scripts/adapters.py` | herdr, git, and gh calls through argument lists (no shell) |
-| `scripts/registry.py` | Locked registry (version 3, migrated from 1 or 2 on first write), event log with sequence numbers and per-event lane routing, per-lane acknowledgement cursors |
-| `tests/` | `python -m unittest discover -s tests -p "test_*.py"` from this folder |
-| `tests/fixtures/` | Producer-captured records and probe findings (see its README) |
+| `SKILL.md` | Core coordinator operating rules (loaded into coordinator sessions) |
+| `references/` | On-demand reference docs (`fixer-lane.md`, `recovery-and-sessions.md`, `legacy-retirement.md`) |
+| `herdr-plugin.toml` | Herdr plugin manifest for the right-hand `Insight` decision panel |
+| `scripts/herdr_coord.py` | CLI: `start`, `start-adhoc`, `adopt`, `forget`, `restart`, `fresh`, `fill`, `launch-watcher`, `watch-run`, `revive-watchers`, `follow`, `event`, `ack`, `status`, `nudge`, `relay`, `resume`, `handoff`, `message`, `decision`, `queue-add/resolve/list`, `lane`, `go`, `cleanup`, `gc`, `config` |
+| `scripts/lanes.py` | Caller lane resolution from herdr tab/pane, session-owned tab bindings, skill-read version tracking |
+| `scripts/repo_root.py` | Repository resolution (`git common-dir`) and per-repository state roots |
+| `scripts/start.py` | Worktree creation (`git worktree add`), entry-command parsing, cap/queue, delivery and mode checks |
+| `scripts/watch.py` | Detached single-instance watcher, heartbeat, event follower, hourly archival, in-place code reload on POSIX |
+| `scripts/actions.py` | Recorded sends to workers: `nudge`, `relay`, `queued` relays, `resume`, `fresh`, `go` |
+| `scripts/finish.py` | Done verification, automatic closeout, immediate verified merged worktree removal, and `mark-done` handoff |
+| `scripts/transcript.py` | Transcript discovery by session id and state/form classification |
+| `scripts/registry.py` | Locked v3 JSON registry, numbered event log, crash-safe `.jsonl.gz` event archival and `.json.gz` registry archival |
+| `scripts/insight_panel.py` | Terminal UI pane listing lane decisions (`NEEDS YOU`) and running workers (`IN FLIGHT`) |
+| `scripts/fill.py` | Ready-list consumer behind the open-PR brake for an optional `fixer` lane |
+| `scripts/oscompat.py` | Cross-platform locking, process liveness, detached process spawning, and default state roots |
+| `scripts/adapters.py` | Argument-list wrappers for `herdr`, `git`, and `gh` (no shell interpolation) |
+| `schedule/` | macOS `LaunchAgent` plist (`com.user.herdr-revive.plist`) |
+| `tests/` | Full test suite (`pytest -q` from this folder; uses isolated temp directories) |
 
 ## State
 
-Each repository has its own state root, `%LOCALAPPDATA%\herdr-coordinator\repos\<slug>-<hash>\` (base overridable with `HERDR_COORD_BASE`), holding `registry.json` (with its per-repository `config`, lanes and tab bindings), `registry.lock`, `events.jsonl`, `watcher.lock`, `heartbeat.json`, one `follow-<lane>.json` heartbeat per running `follow`, and the watcher log. Coordinators in one repository share this root; each lane has its own acknowledgement cursor. The CLI resolves the repository from `--repo`, `start`'s argument, or the current directory, and exports the root as `HERDR_COORD_HOME`. A `HERDR_COORD_HOME` already set (tests) wins.
-
-State from before 2026-10-07 lived directly under the base. While it exists, every command refuses except `retire-legacy`, which archives it to `legacy-<timestamp>` once it is drained.
+Each repository gets its own state root under `<state-base>/herdr-coordinator/repos/<slug>-<hash>/` (overridable via `HERDR_COORD_BASE` or `HERDR_COORD_HOME`), holding `registry.json`, `events.jsonl`, `events-archive/`, `registry-archive/`, `heartbeat.json`, `watcher.log`, and per-lane `follow-<lane>.json` heartbeats.
 
 ## Recovery
 
-- Watcher gone: `herdr_coord.py status` says so; `launch-watcher` starts a new one, and a hold stays open until `go`.
-- herdr restarted: workers show `lost`; `go`, then `resume <agent_name>` for each one to bring back.
-- A send that could not be confirmed is recorded as `delivery_unknown` and is never resent automatically.
+- **Watcher gone:** `herdr_coord.py status` reports it; `launch-watcher` starts a fresh one behind a hold until you run `go`.
+- **Herdr restarted:** workers show `lost`; run `go`, then `resume <agent_name>` for each worker to bring back.
+- **Uncertain delivery:** recorded as `delivery_unknown` and never resent blindly; read the pane first before resending or clearing.

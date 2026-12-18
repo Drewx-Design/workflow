@@ -1,0 +1,14 @@
+❯ Coordinator: re-ask this exact question as a question form. Mark 'Start by adding a funder' as '(coordinator recommends)' and
+  add: it points users to their first action instead of only saying the page is empty.
+  ⎿  1 skill available
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Empty state
+│ When the planning page has no items yet, which empty-state message should users see?
+❯ 1. Start by adding a funder (coordinator recommends)
+     It points users to their first action instead of only saying the page is empty.
+  2. Nothing here yet
+     A neutral message that only says the page is empty.
+  3. Type something.
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+Enter to select · ↑/↓ to navigate · Esc to cancel

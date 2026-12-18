@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import msvcrt
 import os
 import re
 import subprocess
@@ -20,6 +19,7 @@ import actions
 import adapters
 import finish
 import lanes
+import oscompat
 import registry
 import repo_root
 import start
@@ -37,7 +37,7 @@ class _TranscriptCache(NamedTuple):
 _TRANSCRIPTS = {}
 # `cleaning`: cleanup has claimed the worker and may be closing its window; the watcher leaves it alone.
 TERMINAL_STATES = {"done", "awaiting_merge", "cleaned", "start_failed", "cleaning"}
-REOPENABLE_STATES = {"done", "awaiting_merge"}  # settled, but the user may keep using the pane
+REOPENABLE_STATES = {"done", "awaiting_merge"}  # settled, but Drew may keep using the pane
 # Past the hour-long background wait, a pane whose footer still counts running background shells
 # keeps the wait, up to this long without transcript growth.
 BACKGROUND_LIVE_MAX_SECONDS = 6 * 60 * 60
@@ -45,31 +45,59 @@ BACKGROUND_LIVE_MAX_SECONDS = 6 * 60 * 60
 DISMISS_SETTLE_SECONDS = 120
 # How long follow --wake skips events that already woke the same coordinator session.
 WAKE_SUPPRESS_SECONDS = 10 * 60
+# A watcher holding its lock with no heartbeat for this long is reported hung, by follow and status.
+WATCHER_HUNG_SECONDS = 600
 # Producer captures: tests/fixtures/herdr-agent-read-visible.txt ("· 3 shells · … · ← 1 agent ·") and
 # live footers of 2026-10-19. "← 1 agent" is on every pane, idle ones included, so only shells count.
 _FOOTER_SHELLS = re.compile(r"(?:^|·\s*)(\d+)\s+shells?(?=\s*(?:·|$))")
 
 
+# The descriptor of the watcher lock this process holds, which an in-place restart passes on.
+_HELD_LOCK = {}
+# A merge that changes the watcher's own code restarts it in place, as follow restarts (watcher pid
+# 74051 ran the code of 2026-11-28 until Drew killed it on 2026-12-02). exec keeps the pid, and the
+# lock's open file is inherited across it, so the watcher is never seen gone and no watcher_lost hold
+# opens. Windows has no in-place exec; there a restart stays Drew's step.
+CODE_RESTART = sys.platform != "win32"
+RESTART_FAILED = "restart-failed"  # code_pending once an exec was refused
+
+
 @contextmanager
-def watcher_lock():
+def watcher_lock(*, inherited_fd=None):
+    """Hold the lifetime lock. inherited_fd is the lock's descriptor passed through an in-place
+    restart; flock on the open file it already locks succeeds, so the lock never lapses."""
     home = registry._home()
     home.mkdir(parents=True, exist_ok=True)
-    with (home / "watcher.lock").open("a+b") as handle:
+    opened = (home / "watcher.lock").open("a+b") if inherited_fd is None else os.fdopen(inherited_fd, "r+b")
+    with opened as handle:
         handle.seek(0, os.SEEK_END)
         if handle.tell() == 0:
             handle.write(b"\0")
             handle.flush()
         handle.seek(0)
         try:
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            oscompat.lock_byte(handle.fileno())
         except OSError:
             yield False
             return
+        _HELD_LOCK["fd"] = handle.fileno()
+        os.set_inheritable(handle.fileno(), False)  # _reexec sets it again when it is passed on
         try:
             yield True
         finally:
+            _HELD_LOCK.pop("fd", None)
             handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            oscompat.unlock_byte(handle.fileno())
+
+
+def _reexec(argv=None):
+    """Replace this watcher with its current code: same pid, the lock's descriptor inherited."""
+    fd = _HELD_LOCK["fd"]
+    os.set_inheritable(fd, True)
+    for stream in (sys.stdout, sys.stderr):
+        stream.flush()
+    argv = argv or [sys.executable, str(Path(__file__).resolve()), "run", "--lock-fd"]
+    os.execv(argv[0], [*argv, str(fd)])
 
 
 def lock_held():
@@ -134,6 +162,30 @@ def watcher_slow(*, now=None):
         return poll <= 0 or age > 3 * poll
     except (OSError, ValueError, TypeError, KeyError):
         return True
+
+
+def heartbeat_age(*, now=None):
+    """Seconds since the last heartbeat, or None when the heartbeat is unreadable."""
+    try:
+        data = json.loads((registry._home() / "heartbeat.json").read_text(encoding="utf-8"))
+        return (time.time() if now is None else now) - float(data["ts"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def watcher_health(*, now=None):
+    """One status phrase: ok, slow, hung (lock held with no heartbeat past WATCHER_HUNG_SECONDS),
+    or stale or absent. Always names the pid and heartbeat age it judged by."""
+    if not watcher_alive(now=now):
+        return "stale or absent"
+    age = heartbeat_age(now=now)
+    detail = f"pid {heartbeat_pid() or 'unknown'}, heartbeat " + (
+        "unreadable" if age is None else f"{max(0, int(age))}s ago")
+    if age is not None and age > WATCHER_HUNG_SECONDS:
+        return f"hung ({detail}; lock held, no heartbeat for over {WATCHER_HUNG_SECONDS // 60} minutes)"
+    if watcher_slow(now=now):
+        return f"slow ({detail})"
+    return f"ok ({detail})"
 
 
 def follower_alive(lane, lease, *, now=None):
@@ -274,13 +326,11 @@ def launch():
     executable = Path(sys.executable)
     if executable.name.lower() == "pythonw.exe":
         executable = executable.with_name("python.exe")
-    flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-             | subprocess.CREATE_BREAKAWAY_FROM_JOB)
     try:
         with (home / "watcher.log").open("ab") as log:
             process = subprocess.Popen(
                 [str(executable), str(Path(__file__).resolve()), "run"],
-                creationflags=flags, stdin=subprocess.DEVNULL, stdout=log,
+                **oscompat.detached_popen_kwargs(), stdin=subprocess.DEVNULL, stdout=log,
                 stderr=log, close_fds=True,
             )
     except OSError as exc:
@@ -365,7 +415,7 @@ def _notification(event, worker=None) -> tuple[str, str] | None:
         title = "herdr recovered; workers held"
         body = "Run go before resuming: " + ", ".join(payload["workers"])
     elif event["kind"] == "watcher_lost":
-        title, body = "Coordinator watcher lost", "Workers are held until the user runs go."
+        title, body = "Coordinator watcher lost", "Workers are held until Drew runs go."
     elif event["kind"] == "lane_unattended":
         title = f"Lane {payload['lane']} unattended"
         body = f"Lane {payload['lane']} has unhandled worker events and no live follow."
@@ -391,6 +441,10 @@ def _notification(event, worker=None) -> tuple[str, str] | None:
         next_action = payload.get("storage_next_action") or payload.get("nextAction")
         if next_action:
             body += f"\nNext action: {next_action}"
+    elif event["kind"] == "relay_queue_dropped":
+        title = "Queued relays dropped"
+        body = (f"Worker {payload.get('agent_name') or payload['worker_id']} stopped being tracked "
+                f"({payload['reason']}) before these were sent: " + " | ".join(map(repr, payload["texts"])))
     elif event["kind"] == "action_superseded" and payload.get("kind") == "relay":
         title = "Worker answer superseded"
         body = (f"Worker {payload.get('agent_name') or payload['worker_id']}: answer {payload['text']!r} "
@@ -457,6 +511,31 @@ def _reopen_records(worker, records):
     return records[position:]
 
 
+def _relay_answered_a_form(worker, records):
+    """The reopen relay's text came back as a form answer: typed into a form nobody saw open.
+
+    It was taken, so the turn that ends after it is the reply (c21-stock-take-design, 2026-12-08).
+    """
+    action = registry.load()["actions"].get(worker.get("reopen_action_id"), {})
+    sent = [" ".join(step.split()) for step in action.get("steps_sent") or ()
+            if isinstance(step, str) and step.strip()]
+    if not sent:
+        return False
+    for _, record in transcript._main_records(records):
+        if not transcript._is_role(record, "user"):
+            continue
+        for block in transcript._blocks(transcript._message(record)):
+            if block.get("type") != "tool_result":
+                continue
+            content = block.get("content")
+            texts = [content] if isinstance(content, str) else [
+                part.get("text") for part in content or () if isinstance(part, dict)]
+            answer = " ".join(" ".join(text.split()) for text in texts if isinstance(text, str))
+            if sent[-1] in answer:
+                return True
+    return False
+
+
 def _pane_shows_background_shells(worker, ops):
     """The pane's footer line counts background shells that are still running."""
     try:
@@ -467,6 +546,46 @@ def _pane_shows_background_shells(worker, ops):
     if not lines:
         return False
     return any(int(match.group(1)) > 0 for match in _FOOTER_SHELLS.finditer(lines[-1]))
+
+
+_HANDOFF_FOOTER_READS: dict[str, float] = {}
+HANDOFF_FOOTER_INTERVAL_SECONDS = 60
+
+
+def _shells_gone_after_handoff(worker, observed, records, ops, status, now):
+    """Open shell launches to expire now, or an empty set to keep waiting.
+
+    A turn that closed on a handoff note has ended its stage. When every open launch is a shell and
+    the pane's auto-mode footer names no shells, their finished notices never came, so waiting the
+    hour only delays the rotation (c24 character sheet, 2026-12-14: a stopped dev server).
+    Subagents never count: the footer shows an agent on every pane. Anything unclear keeps waiting.
+    """
+    if not observed.closed or status not in {"idle", "done"}:
+        return set()  # Esc, a cut-off turn, or a pane already working on a new prompt
+    if not finish._handoff_note(finish._last_assistant_text(records)):
+        return set()  # the same reading _verify will record
+    stale = transcript.open_background_tasks(records) - set(worker.get("expired_background", ()))
+    names = {block.get("name") for _, record in transcript._main_records(records)
+             if transcript._is_role(record, "assistant")
+             for block in transcript._blocks(transcript._message(record)) if block.get("id") in stale}
+    if not stale or names != {"Bash"}:
+        return set()
+    turn = f"{worker.get('session_id')}:{observed.turn_id}"
+    if now - _HANDOFF_FOOTER_READS.get(turn, float("-inf")) < HANDOFF_FOOTER_INTERVAL_SECONDS:
+        return set()
+    for old in [key for key, at in _HANDOFF_FOOTER_READS.items() if now - at >= HANDOFF_FOOTER_INTERVAL_SECONDS]:
+        del _HANDOFF_FOOTER_READS[old]
+    _HANDOFF_FOOTER_READS[turn] = now
+    try:
+        screen = actions.visible_text(worker, ops)
+    except (OSError, TimeoutError):
+        return set()
+    lines = [line.strip() for line in screen.splitlines() if line.strip()]
+    footer = lines[-1] if lines else ""
+    if ("⏵⏵" not in footer or "shell" in footer or "esc to interrupt" in footer
+            or footer.endswith(("…", "..."))):
+        return set()  # no footer, a clipped one, any shell count, or a turn under way
+    return stale
 
 
 def _entry(worker):
@@ -492,7 +611,7 @@ def _wait_background(worker, observed, now, state):
     rides on the event so the coordinator can read it now rather than when the wait ends. Each new
     turn gets a fresh state token, so an answer to an earlier question cannot be relayed into a
     later one. A turn already published is not published again: after a relay the transcript can
-    lag the send, and re-reading the old turn must not repeat a question the user already answered.
+    lag the send, and re-reading the old turn must not repeat a question Drew already answered.
     """
     turn = f"{worker.get('session_id')}:{observed.turn_id}"
 
@@ -518,6 +637,27 @@ def _wait_background(worker, observed, now, state):
         events.append(("worker_state", dict(current)))
 
     registry.update_with_events(change)
+
+
+def _messaged_coordinator(worker, records):
+    """Whether these records send a SendMessage to the worker's coordinator.
+
+    Matched by bare name against the lane's recorded contacts and the contact stored at start
+    (refs can differ between listings). Without a known contact, nothing matches.
+    """
+    def bare(contact):
+        return contact.split(" [", 1)[0].strip()
+
+    doc = registry.load()
+    contacts = {bare(binding["contact"]) for binding in doc["tab_bindings"].values()
+                if binding.get("lane") == worker.get("lane", "main") and binding.get("contact")}
+    if worker.get("coordinator_contact"):
+        contacts.add(bare(worker["coordinator_contact"]))
+    contacts.discard("")
+    # Only the last stretch after any prompt, notice or queued prompt counts. Anything after the
+    # send that started more work (a task notification included) may say something the message
+    # did not, so it wakes as before: a needless wake is cheaper than a hidden request.
+    return any(bare(to) in contacts for to in transcript.message_recipients(_latest_turn(records)))
 
 
 def _verify(worker, records, ops, now, *, no_closing_record=False):
@@ -552,6 +692,9 @@ def _verify(worker, records, ops, now, *, no_closing_record=False):
                        "It asked:")) if dismissed else (
             "Final message is missing from the transcript; read it in the worker's pane."
         )
+    # A turn that ended by messaging its own coordinator already woke that coordinator.
+    fields["replied_to_coordinator"] = (state == "ended_without_proof" and not no_closing_record
+                                        and _messaged_coordinator(worker, records))
 
     def record(doc, events):
         current = doc["workers"][worker["worker_id"]]
@@ -562,6 +705,9 @@ def _verify(worker, records, ops, now, *, no_closing_record=False):
         if changed:
             current.update(state=state, last_change=now, state_token=uuid.uuid4().hex)
         current.update(fields)
+        if "handoff_note" not in fields:
+            # A later turn without the resume block is no handoff; a stale note would wake again.
+            current.pop("handoff_note", None)
         current.pop("question_text", None)
         if changed:
             events.append(("worker_state", dict(current)))
@@ -683,32 +829,81 @@ def _refresh_settled_session(worker, ops, now):
     """Follow a session the pane started after settling; a failed lookup changes nothing here.
 
     Settled agents may have exited, so the lookup is rare and never marks the worker lost.
+    Returns the worker and herdr's agent status, or None when no lookup ran or it failed.
     """
     key = (str(registry._home()), worker["worker_id"])
     if now - _SETTLED_PROBES.get(key, float("-inf")) < SETTLED_PROBE_SECONDS:
-        return worker
+        return worker, None
     _SETTLED_PROBES[key] = now
     try:
         result = ops.herdr("agent", "get", worker["agent_name"], timeout=start.COMMAND_TIMEOUT)
     except (OSError, TimeoutError):
-        return worker
+        return worker, None
     agent = (result.data or {}).get("result", {}).get("agent") if result.ok else None
-    return actions.refresh_session(worker, agent, now=now) if isinstance(agent, dict) else worker
+    if not isinstance(agent, dict):
+        return worker, None
+    return actions.refresh_session(worker, agent, now=now, ops=ops), actions.agent_status(agent)
 
 
 def _answered_prompt(records):
     """True when a person's prompt is followed by an assistant record before any notice."""
+    return _prompt_state(records) == "answered"
+
+
+def _is_peer_prompt(record):
+    """A message another Claude session sent (SendMessage). Claude Code 2.1.329 records it as a
+    meta user record whose origin is the peer, and it starts a turn like a typed prompt
+    (example-repo c4-gen-ui workers, 2026-11-22: driven only by their coordinator's messages)."""
+    origin = record.get("origin")
+    return record.get("turnOrigin") == "peer" or (isinstance(origin, dict) and origin.get("kind") == "peer")
+
+
+def _prompt_state(records, *, notices=False):
+    """'answered', 'pending' (a prompt from a person or a peer session, no assistant record yet), or None.
+
+    With notices, a background task's notice or a subagent's hand-back opens a turn too.
+    """
     prompted = False
+    prompt_id = None
     for _, record in transcript._main_records(records):
         if transcript._is_role(record, "user") and transcript._prompt_texts(transcript._message(record)):
-            # A notice, or a meta record, supersedes an unanswered prompt (e.g. a local /command).
-            prompted = (not record.get("isMeta") and not transcript._is_notice(record)
+            if prompted and record.get("isMeta") and prompt_id and record.get("promptId") == prompt_id:
+                # Part of the same prompt: a skill's expansion after its /command (Claude Code
+                # 2.1.329 writes it as a meta record with the command's promptId; c11, 2026-11-25).
+                continue
+            # A notice, or another meta record, supersedes an unanswered prompt (e.g. a local /command).
+            prompted = ((not record.get("isMeta") or _is_peer_prompt(record))
+                        and (notices or not transcript._is_notice(record))
                         and not transcript._is_interrupt(record))
+            prompt_id = record.get("promptId") if prompted else None
         elif transcript._is_queued_prompt(record):
             prompted = True
+        elif record.get("type") == "system" and record.get("subtype") == "local_command":
+            # A built-in /command (e.g. /model) runs locally; a blocked selector is not a question.
+            prompted = False
         elif prompted and transcript._is_role(record, "assistant"):
-            return True
-    return False
+            return "answered"
+    return "pending" if prompted else None
+
+
+
+def _prompt_texts(records, *, peers=False):
+    """The text of each prompt a person typed in these records, skipping notices and meta records.
+
+    With peers, a peer session's message counts too, as the body it sent.
+    """
+    texts = []
+    for _, record in transcript._main_records(records):
+        if (not transcript._is_role(record, "user") or transcript._is_notice(record)
+                or transcript._is_interrupt(record)):
+            continue
+        if not record.get("isMeta"):
+            texts += [text for text in transcript._prompt_texts(transcript._message(record)) if text.strip()]
+        elif peers and _is_peer_prompt(record):
+            body = (record.get("origin") or {}).get("body")
+            texts += ([body] if isinstance(body, str) and body.strip() else
+                      [text for text in transcript._prompt_texts(transcript._message(record)) if text.strip()])
+    return texts
 
 
 def _reopen_if_in_use(worker, ops, now):
@@ -716,8 +911,9 @@ def _reopen_if_in_use(worker, ops, now):
     # The guard is the state this poll started from; a refreshed record may already carry a
     # concurrent cleanup or relay transition, which must win.
     settled_state, settled_token = worker["state"], worker.get("state_token")
+    status = None
     if worker.get("agent_name"):
-        worker = _refresh_settled_session(worker, ops, now)
+        worker, status = _refresh_settled_session(worker, ops, now)
     if (worker["state"], worker.get("state_token")) != (settled_state, settled_token):
         return
     offset = _settled_offset(worker)
@@ -730,10 +926,37 @@ def _reopen_if_in_use(worker, ops, now):
         records, _ = transcript.read_records(Path(current["transcript_path"]), offset)
     except OSError:
         return
-    if _answered_prompt(records):
-        actions.change_worker(worker["worker_id"], "running", now=now, expected=settled_state,
-                              expected_token=settled_token,
-                              reason="new prompt typed in the pane", typed_turn=True)
+    state = _prompt_state(records)
+    # Claude Code 2.1.327 writes no assistant record while a turn waits on a question form, so a
+    # prompt can be taken up with no reply in the transcript yet (2026-11-18 panel trial).
+    in_use = state == "answered" or (state == "pending" and (
+        status == "working" or (status is not None and actions.form_open(worker, status, ops))))
+    background = False
+    if not in_use and settled_state == "ended_without_proof" and current.get("adhoc"):
+        # An ad-hoc session waits for input, but its own background work can start its next turn: a
+        # task's notice or a subagent's hand-back (c5-c-one-map, 2026-11-30: nine unseen hours of
+        # turns and forms). Taken up means a reply follows it or a form is open; herdr's "working"
+        # alone is not, since herdr also reads a wait on a background subagent as working.
+        noticed = _prompt_state(records, notices=True)
+        background = in_use = noticed == "answered" or (
+            noticed == "pending" and status is not None and actions.form_open(worker, status, ops))
+    if in_use:
+        # Keep what was typed or sent, so closeout can tell merge housekeeping from a request for
+        # more work. typed_turn marks a turn Drew typed in the pane; a peer's message alone is not.
+        typed = [*current.get("typed_prompts", []), *_prompt_texts(records, peers=True)][-10:]
+        if background:
+            actions.change_worker(worker["worker_id"], "running", now=now, expected=settled_state,
+                                  expected_token=settled_token, reason="background work reported back",
+                                  drop=("typed_turn",))
+        elif _prompt_texts(records):
+            actions.change_worker(worker["worker_id"], "running", now=now, expected=settled_state,
+                                  expected_token=settled_token,
+                                  reason="new prompt typed in the pane", typed_turn=True, typed_prompts=typed)
+        else:
+            actions.change_worker(worker["worker_id"], "running", now=now, expected=settled_state,
+                                  expected_token=settled_token,
+                                  reason="new message from another session", typed_prompts=typed,
+                                  drop=("typed_turn",))  # an earlier typed reopen's mark is not this turn's
 
 
 def _poll_worker(worker, ops, now, keepalive=None):
@@ -768,11 +991,15 @@ def _poll_worker(worker, ops, now, keepalive=None):
             if not isinstance(agent, dict):
                 raise actions.ActionError("herdr returned no agent object")
         except (actions.ActionError, OSError, TimeoutError) as exc:
+            latest = registry.load()  # fresh may have claimed the worker after this poll's snapshot
+            rotation = latest["actions"].get(latest["workers"].get(worker["worker_id"], {}).get("fresh_action_id"), {})
+            if rotation.get("close_requested") and rotation.get("status") == "delivery_unknown":
+                return  # fresh closes the old pane before it records the new session; it settles the row
             failures = []
 
             def fail(doc):
                 current = doc["workers"][worker["worker_id"]]
-                if current["state"] == worker["state"]:
+                if (current["state"], current.get("state_token")) == (worker["state"], worker.get("state_token")):
                     current["agent_get_failures"] = current.get("agent_get_failures", 0) + 1
                     failures.append(current["agent_get_failures"])
 
@@ -780,7 +1007,7 @@ def _poll_worker(worker, ops, now, keepalive=None):
             if failures:
                 if (absent and worker["state"] != "starting") or failures[0] >= 3:
                     actions.change_worker(worker["worker_id"], "lost", now=now,
-                                          expected=worker["state"], reason=str(exc))
+                                          expected=worker["state"], expected_token=worker.get("state_token"), reason=str(exc))
                 else:
                     _report_problem(worker, exc, kind="technical_problem")
             return
@@ -791,7 +1018,7 @@ def _poll_worker(worker, ops, now, keepalive=None):
                     current.pop("agent_get_failures", None)
                     current.pop("watch_problem", None)
             registry.update(reset)
-        worker = actions.refresh_session(worker, agent, now=now)
+        worker = actions.refresh_session(worker, agent, now=now, ops=ops)
     else:
         agent = {}
     state = worker["state"]
@@ -824,22 +1051,34 @@ def _poll_worker(worker, ops, now, keepalive=None):
     if state == "awaiting_checks":
         _verify(worker, records, ops, now)
         return
-    observed = transcript.classify(
-        records, herdr_status=actions.agent_status(agent), now=now,
+    status = actions.agent_status(agent)
+    judge = dict(
+        now=now,
         last_growth_at=worker.get("last_growth_at", now),
         stall_after_seconds=registry.load()["config"].get("stall_after_seconds", 1200),
         expired_background=frozenset(worker.get("expired_background", ())),
         turn_in_progress=bool(worker.get("adhoc") and worker.get("adopted_working")
                               and worker.get("adopted_session_id") == worker.get("session_id")),
     )
+    observed = transcript.classify(records, herdr_status=status, **judge)
     if observed.state == "unknown":
         return
+    if (observed.state in {"turn_finished", "waiting_background", "stalled", "running"} and status in {"idle", "done"}
+            and transcript.classify(records, herdr_status="blocked", **judge).state == "question"
+            and actions.form_open(worker, status, ops)):
+        # The turn is unfinished and a form is on screen, though herdr reads the pane idle and
+        # the transcript has no form yet (C15 worker, 2026-11-30): it waits on a question. That
+        # includes a turn still read as running (written to under two minutes ago, or a pane herdr
+        # reads idle once viewed), or a raised question would flip back to running with its form
+        # open (c5-planning-broad-brush, 2026-12-01).
+        observed = transcript.Classification("question", detail="form on screen; herdr reads the pane idle")
     if (observed.state in {"turn_finished", "waiting_background"}
             and worker.get("reopen_action_id") and not any(
                 transcript._is_role(record, "user")
                 and transcript._prompt_texts(transcript._message(record))
                 and not transcript._is_notice(record)
-                for _, record in transcript._main_records(_reopen_records(worker, records)))):
+                for _, record in transcript._main_records(_reopen_records(worker, records)))
+            and not _relay_answered_a_form(worker, _reopen_records(worker, records))):
         actions.change_worker(worker["worker_id"], "running", now=now, expected=state)
         return
     if (state == "waiting_background" and not growth
@@ -867,10 +1106,28 @@ def _poll_worker(worker, ops, now, keepalive=None):
         _verify(worker, records, ops, now,
                 no_closing_record=observed.detail in (transcript.NO_CLOSING_RECORD, transcript.INTERRUPTED))
     elif observed.state == "waiting_background":
-        _wait_background(worker, observed, now, state)
+        written = []
+        if stale := _shells_gone_after_handoff(worker, observed, records, ops, status, now):
+            identity = ("state", "state_token", "session_id")
+
+            def expire(doc):
+                current = doc["workers"][worker["worker_id"]]
+                if all(current.get(key) == worker.get(key) for key in identity):
+                    current["expired_background"] = sorted(set(current.get("expired_background", ())) | stale)
+                    written.append(True)
+
+            registry.update(expire)  # a relay or a new session since this poll's snapshot wins
+        if written:
+            _verify(worker, records, ops, now)
+        elif not stale:
+            _wait_background(worker, observed, now, state)
     elif observed.state == "question":
         if state != "question":
             text = actions.question_text(worker, ops, records)
+            queued = len(actions.queued_parts(worker))
+            if queued:
+                text += (f"\n\n{queued} relay(s) are queued behind this form; the watcher sends them after "
+                         "the form is answered and the worker's turn ends.")
             actions.change_worker(worker["worker_id"], "question", now=now, expected=state, question_text=text)
     elif observed.state == "quota_wait":
         # The index distinguishes separate 429s even when their wording/reset is identical.
@@ -915,6 +1172,26 @@ def _poll_worker(worker, ops, now, keepalive=None):
         # Leaving a question is an ordinary running transition, without notification.
         next_state = "running" if state == "question" else observed.state
         actions.change_worker(worker["worker_id"], next_state, now=now, expected=state)
+
+
+def _deliver_queued(ops, keepalive=None):
+    """Send each settled worker's queued relays, in order, through the recorded relay path."""
+    for worker in list(registry.load()["workers"].values()):
+        doc = registry.load()
+        if doc["holds"]:
+            return
+        worker = doc["workers"][worker["worker_id"]]
+        if not actions.queued_parts(worker) or worker["state"] not in actions.QUEUE_DELIVERY_STATES:
+            continue
+        if doc["actions"].get(worker.get("pending_action_id"), {}).get("status") == "delivery_unknown":
+            continue  # an earlier send awaits confirmation; the queue goes in after it
+        if keepalive:
+            keepalive()
+        try:
+            actions.deliver_queued(worker["worker_id"], ops=ops)
+        except actions.ActionError as exc:
+            # Nothing was sent; the queue stays and is tried again at the next poll.
+            _report_problem(worker, exc, kind="send_refused")
 
 
 def _drain(ops, keepalive=None):
@@ -1026,28 +1303,88 @@ def poll_once(*, ops=adapters, now, keepalive=None):
             # One worker's unexpected transcript data must not stop watching every other worker.
             # Other failures still end the iteration, as before.
             _report_problem(worker, f"{type(exc).__name__}: {exc}", kind="technical_problem")
+    _deliver_queued(ops, keepalive)  # before _drain, so a queued issue cannot take the slot first
     _drain(ops, keepalive)
     if keepalive:
         keepalive()
+    try:
+        import wyrd_bridge
+        wyrd_bridge.poll(ops=ops, now=now)
+    except Exception:  # Wyrd outages must never interrupt worker polling.
+        pass
     _check_unattended(now)
     _notify_events(ops)
     return registry.read_events(before, lane=None)
 
 
-def run(*, ops=adapters, poll_seconds=15):
+def _log(line):
+    try:
+        with (registry._home() / "watcher.log").open("a", encoding="utf-8") as log:
+            log.write(f"{time.time()}: {line}\n")
+    except OSError:
+        pass
+
+
+def _restart_if_code_changed(code_at_start, pending):
+    """Re-exec once the watcher's code differs from what it started with and has held still for a
+    poll, so a checkout caught mid-write is not loaded. Returns the change still being watched."""
+    code = lanes.code_signature()
+    if code == code_at_start:
+        return None
+    if code != pending:
+        return code
+    _log(f"code changed on disk; attempting in-place restart (pid {os.getpid()})")
+    try:
+        _reexec()
+    except OSError as exc:
+        # exec refused: keep watching on the code already loaded, try no more in this process, and
+        # take the lock's descriptor back from any child spawned from here on.
+        traceback.print_exc()
+        os.set_inheritable(_HELD_LOCK["fd"], False)
+        _log(f"in-place restart failed: {exc}")
+        registry.append_event("technical_problem", {"pid": os.getpid(), "detail": f"in-place restart failed: {exc}"})
+        return RESTART_FAILED
+    return code  # only a test's stand-in for exec returns
+
+
+ARCHIVE_EVERY_SECONDS = 60 * 60  # registry.archive_events is a no-op below its size floor
+
+
+def run(*, ops=adapters, poll_seconds=15, lock_fd=None):
     if poll_seconds <= 0:
         raise ValueError("poll_seconds must be positive")
-    with watcher_lock() as acquired:
+    with watcher_lock(inherited_fd=lock_fd) as acquired:
         if not acquired:
             return 0
         failures = 0
+        last_archive = 0
         keepalive = lambda: heartbeat(now=time.time(), poll=poll_seconds)
+        code_at_start = lanes.code_signature() if CODE_RESTART else None
+        code_pending = None
+        if lock_fd is not None:
+            # Written by the new image once it holds the lock, so it confirms the restart happened.
+            _log(f"restarted in place (pid {os.getpid()})")
         try:
             while True:
                 try:
                     now = time.time()
                     heartbeat(now=now, poll=poll_seconds)
                     poll_once(ops=ops, now=now, keepalive=keepalive)
+                    if now - last_archive >= ARCHIVE_EVERY_SECONDS:
+                        last_archive = now
+                        receipt = registry.archive_events(
+                            now=now, compress=True, min_events=registry.ARCHIVE_MIN_EVENTS,
+                        )
+                        if receipt["archived"]:
+                            _log(f"archived {receipt['archived']} events to {receipt['archive']}; "
+                                 f"{receipt['kept']} kept")
+                        reg_receipt = registry.archive_registry(now=now)
+                        if reg_receipt["archived_workers"] or reg_receipt["archived_actions"]:
+                            _log(f"archived {reg_receipt['archived_workers']} workers, "
+                                 f"{reg_receipt['archived_actions']} actions to {reg_receipt['archive']}; "
+                                 f"{reg_receipt['kept_workers']} workers kept")
+                    if CODE_RESTART and code_pending != RESTART_FAILED:
+                        code_pending = _restart_if_code_changed(code_at_start, code_pending)
                     failures = 0
                 except Exception as exc:
                     failures += 1
@@ -1095,6 +1432,14 @@ def _compact_line(event, *, lane="main"):
                 summary[key] = payload[key]
     if event["kind"] == "worker_handoff":
         summary.update(from_lane=payload["from_lane"], to_lane=payload["to_lane"], detail=True)
+    elif event["kind"] == "lane_message":
+        summary.update(from_lane=payload["from_lane"], to_lane=payload["to_lane"], detail=True)
+    elif event["kind"] == "wyrd_message":
+        summary.update(employee=payload["employee"], subject=payload.get("subject", ""),
+                       to_lane=payload["to_lane"], detail=True)
+    elif event["kind"] == "wyrd_card":
+        summary.update(employee=payload.get("employee", ""), card_id=payload.get("id", ""),
+                       to_lane=payload["to_lane"], detail=True)
     elif event["kind"] == "lane_unattended":
         summary.update(target_lane=payload["lane"], detail=True)
     if any(key in payload for key in ("question_text", "final_message", "detail", "reason")):
@@ -1119,13 +1464,33 @@ def _compact_line(event, *, lane="main"):
     return line
 
 
-def follow(*, interval=5, compact=False, quiet=False, wake=False, lane="main", context=None):
+# How often follow --wake runs closeout while it waits, so a finished worker closes without the
+# coordinator remembering to (Drew, 2026-11-30).
+CLOSEOUT_SECONDS = 15 * 60
+
+
+def _skill_changed(lane):
+    """A SKILL.md this lane has not recorded reading (or no record at all), not yet woken for: once per hash."""
+    current = lanes.skill_hash()
+    record = lanes.skill_record(lane)
+    # A tuple, not a set: a hand-edited record field may be unhashable, and follow must not crash on it.
+    if current is None or current in (record.get("hash"), record.get("woken")):
+        return None
+    return {"kind": "skill_changed", "lane": lane, "skill_hash": current,
+            "detail": lanes.skill_read_hint(current)}
+
+
+def follow(*, interval=5, compact=False, quiet=False, wake=False, lane="main", context=None, closeout=None):
     if interval <= 0:
         raise ValueError("interval must be positive")
+    code_at_start = lanes.code_signature()
     quiet = quiet or wake
     parent_pid = os.getppid()
     try:
-        parent = start._process_identity(parent_pid)
+        if sys.platform != "win32" and parent_pid == 1:
+            parent = None
+        else:
+            parent = start._process_identity(parent_pid)
     except OSError:
         parent = None  # unreadable: run without the check rather than refuse
     else:
@@ -1141,6 +1506,8 @@ def follow(*, interval=5, compact=False, quiet=False, wake=False, lane="main", c
     reported_slow = False
     reported_hung = False
     woken_seq = None
+    last_closeout = None
+    skill_woken = None
     controller_value = ((context or {}).get("controller") or {}).get("value")
     try:
         while True:
@@ -1179,7 +1546,7 @@ def follow(*, interval=5, compact=False, quiet=False, wake=False, lane="main", c
                             reported_slow = True
                         try:
                             data = json.loads((registry._home() / "heartbeat.json").read_text(encoding="utf-8"))
-                            hung = now - float(data["ts"]) > 600
+                            hung = now - float(data["ts"]) > WATCHER_HUNG_SECONDS
                         except (OSError, ValueError, TypeError, KeyError):
                             hung = False
                         if hung and not reported_hung:
@@ -1197,9 +1564,38 @@ def follow(*, interval=5, compact=False, quiet=False, wake=False, lane="main", c
                     reported_hung = False
                 current = registry.load()["lanes"][lane]
                 cursor = max(cursor, current["ack_seq"])
+                if wake and woken_seq is None and closeout is not None and (
+                        last_closeout is None or now - last_closeout >= CLOSEOUT_SECONDS):
+                    last_closeout = now
+
+                    def beat():
+                        # Closeout's GitHub lookups can outlast the lease's 120-second freshness:
+                        # keep the heartbeat current between workers while the lease is still ours.
+                        def refresh(doc):
+                            if doc["lanes"][lane].get("follow_lease") == lease:
+                                _follow_heartbeat(lane, lease, now=time.time())
+                        registry.update(refresh)
+
+                    try:
+                        news = closeout(beat)
+                    except Exception:  # best effort: a failed closeout must not stop follow
+                        news = []
+                    last_beat = time.time()
+                    if news:
+                        try:
+                            print(json.dumps({"state": "closeout", "results": news}, ensure_ascii=False), flush=True)
+                        except OSError:
+                            return 1
+                        return 0
                 if wake:
                     if woken_seq is None:
                         events = registry.read_events(cursor, lane=lane)
+                        # A worker cleaned up since its event was written needs nothing more: its
+                        # coordinator closed it (c7 W15, 2026-11-25: a settle one second before
+                        # its abandon woke the next follow). Read after the events, so a worker
+                        # recreated under the same id (start, adopt) wakes for its new events.
+                        cleaned = {worker_id for worker_id, worker in registry.load()["workers"].items()
+                                   if worker.get("state") == "cleaned"}
                         leading = True
                         leading_seq = None
                         wake_indexes = []
@@ -1212,12 +1608,14 @@ def follow(*, interval=5, compact=False, quiet=False, wake=False, lane="main", c
                                               and 0 <= now - current.get("woken_at", 0) < WAKE_SUPPRESS_SECONDS
                                               else 0)
                         for index, event in enumerate(events):
-                            # Another lane's unattended alert is for its own coordinator (and the user's
-                            # pop-up); here it is bookkeeping (observed 2026-10-26).
+                            # Another lane's unattended alert is for its own coordinator (and Drew's
+                            # pop-up); here it is bookkeeping (example-repo main, 2026-10-26).
                             other_lane = (event["kind"] == "lane_unattended"
                                           and event.get("payload", {}).get("lane") != lane)
-                            if not other_lane and (event["kind"] not in known_kinds
-                                                   or registry.event_actionable(event)):
+                            closed = (event["kind"] in {"worker_state", "worker_start_failed"}
+                                      and event.get("payload", {}).get("worker_id") in cleaned)
+                            if not other_lane and not closed and (event["kind"] not in known_kinds
+                                                                  or registry.event_actionable(event)):
                                 leading = False
                                 if event["seq"] > suppressed_through:
                                     wake_indexes.append(index)
@@ -1249,16 +1647,26 @@ def follow(*, interval=5, compact=False, quiet=False, wake=False, lane="main", c
                         return 0
                 else:
                     for event in registry.read_events(cursor, lane=lane):
-                        # A background wait is routine unless the turn ended with text, which may be a question.
+                        # A background wait is routine unless the turn ended on a question.
                         if not (quiet and event["kind"] == "worker_state"
                                 and event["payload"].get("state") in {"running", "in_tool", "waiting_background"}
                                 and not (event["payload"].get("state") == "waiting_background"
-                                         and event["payload"].get("final_message"))):
+                                         and registry.background_turn_asks(event["payload"]))):
                             try:
                                 print(_compact_line(event, lane=lane) if compact else json.dumps(event, ensure_ascii=False), flush=True)
                             except OSError:
                                 return 1
                         cursor = event["seq"]
+                # A merge that changes this code reaches a running follow only through a relaunch.
+                # Stop between polls, after this pass's events: nothing is acknowledged here, so the
+                # relaunched follow resumes from the lane's ack_seq.
+                if lanes.code_signature() != code_at_start:
+                    try:
+                        print(json.dumps({"state": "stopped", "reason": "code_changed",
+                                          "detail": "follow's code changed on disk; start follow again"}), flush=True)
+                    except OSError:
+                        pass
+                    return 0
             except TimeoutError:
                 pass  # Contention delays the event or its replay until the next interval.
             time.sleep(min(interval, 30))
@@ -1273,6 +1681,7 @@ if __name__ == "__main__":
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
-    if sys.argv[1:] != ["run"]:
-        raise SystemExit("Usage: watch.py run")
-    raise SystemExit(run())
+    if sys.argv[1:2] != ["run"] or not (len(sys.argv) == 2 or (
+            len(sys.argv) == 4 and sys.argv[2] == "--lock-fd" and sys.argv[3].isdigit())):
+        raise SystemExit("Usage: watch.py run [--lock-fd N]")
+    raise SystemExit(run(lock_fd=int(sys.argv[3]) if len(sys.argv) == 4 else None))

@@ -11,7 +11,7 @@
           "value": "1acf441e-83ee-4974-b9dd-cb3f54417ad0"
         },
         "agent_status": "idle",
-        "cwd": "C:\\Users\\user\\CodeProjects\\boon-town",
+        "cwd": "C:\\Users\\example-user\\CodeProjects\\example-repo",
         "focused": false,
         "pane_id": "w1:p7K",
         "revision": 2,
@@ -22,8 +22,8 @@
         },
         "tab_id": "w1:t7H",
         "terminal_id": "term_65dccaa0ac8482",
-        "terminal_title": "✳ Intake work",
-        "terminal_title_stripped": "Intake work",
+        "terminal_title": "✳ AI intake, auto fix, and weekly collector alignment",
+        "terminal_title_stripped": "AI intake, auto fix, and weekly collector alignment",
         "workspace_id": "w1"
       },
       {
@@ -35,7 +35,7 @@
           "value": "65e27ed4-3841-4fec-8caa-6cf0ac3b6bff"
         },
         "agent_status": "done",
-        "cwd": "C:\\Users\\user\\CodeProjects\\boon-town",
+        "cwd": "C:\\Users\\example-user\\CodeProjects\\example-repo",
         "focused": false,
         "pane_id": "w1:p6G",
         "revision": 6,
@@ -59,7 +59,7 @@
           "value": "90a5e687-ee2e-4870-8ff0-f524ac785953"
         },
         "agent_status": "working",
-        "cwd": "C:\\Users\\user\\CodeProjects\\boon-town",
+        "cwd": "C:\\Users\\example-user\\CodeProjects\\example-repo",
         "focused": false,
         "pane_id": "w1:p99",
         "revision": 2,
@@ -83,7 +83,7 @@
           "value": "760ea7db-3e84-403c-b93c-16e3b57343f6"
         },
         "agent_status": "idle",
-        "cwd": "C:\\Users\\user\\CodeProjects\\boon-town",
+        "cwd": "C:\\Users\\example-user\\CodeProjects\\example-repo",
         "focused": false,
         "pane_id": "w1:p7Q",
         "revision": 2,
@@ -107,7 +107,7 @@
           "value": "a8dcc6f6-c060-47d1-bef7-d1e7cc2c385e"
         },
         "agent_status": "working",
-        "cwd": "C:\\Users\\user\\CodeProjects\\boon-town",
+        "cwd": "C:\\Users\\example-user\\CodeProjects\\example-repo",
         "focused": true,
         "pane_id": "w1:p81",
         "revision": 2,
@@ -131,7 +131,7 @@
           "value": "cf0ee4a9-a6ca-4d21-83f7-b3b14b387471"
         },
         "agent_status": "idle",
-        "cwd": "C:\\Users\\user\\CodeProjects\\boon-town",
+        "cwd": "C:\\Users\\example-user\\CodeProjects\\example-repo",
         "focused": false,
         "pane_id": "w1:p8Q",
         "revision": 3,
@@ -155,7 +155,7 @@
           "value": "15c59644-71a9-4b33-abcd-4b2e8c7942e4"
         },
         "agent_status": "idle",
-        "cwd": "C:\\Users\\user\\CodeProjects\\boon-town",
+        "cwd": "C:\\Users\\example-user\\CodeProjects\\example-repo",
         "focused": false,
         "pane_id": "w1:p8T",
         "revision": 2,
@@ -166,8 +166,8 @@
         },
         "tab_id": "w1:t8M",
         "terminal_id": "term_65dccaa0ac955d",
-        "terminal_title": "✳ Analytics setup",
-        "terminal_title_stripped": "Analytics setup",
+        "terminal_title": "✳ PostHog connection setup",
+        "terminal_title_stripped": "PostHog connection setup",
         "workspace_id": "w1"
       },
       {
@@ -179,7 +179,7 @@
           "value": "a39d127e-c73f-4fc3-8228-38083a5bbb68"
         },
         "agent_status": "idle",
-        "cwd": "C:\\Users\\user\\CodeProjects\\boon-town",
+        "cwd": "C:\\Users\\example-user\\CodeProjects\\example-repo",
         "focused": false,
         "pane_id": "w1:p8Z",
         "revision": 3,
@@ -190,8 +190,8 @@
         },
         "tab_id": "w1:t8S",
         "terminal_id": "term_65e46c41e73874c",
-        "terminal_title": "✳ Mentions research",
-        "terminal_title_stripped": "Mentions research",
+        "terminal_title": "✳ /podscan grant mentions for ExampleApp",
+        "terminal_title_stripped": "/podscan grant mentions for ExampleApp",
         "workspace_id": "w1"
       }
     ],

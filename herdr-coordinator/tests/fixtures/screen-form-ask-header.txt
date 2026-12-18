@@ -1,0 +1,20 @@
+
+  Read 1 file, ran 2 shell commands
+
+⏺ Agent(Grounding scout for stock-take brainstorm)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Section
+
+  │ For holding findings per section and running one ideate per section, what should a "section" be?
+  ❯ 1. Product stage
+       The grant's steps as a writer meets them: Qualification, Intake (guidelines and form), Planning, Drafting, Review, Finishing.
+    2. Lane
+       The coordinator lanes. Findings go wherever a lane's goals cover them.
+    3. Stage, mapped to its lane
+       Group findings by product stage, and record which lane owns each stage.
+    4. Type something else
+
+  ↑/↓ to navigate · Enter to select · Esc to cancel
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

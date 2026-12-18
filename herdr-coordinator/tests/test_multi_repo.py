@@ -9,6 +9,7 @@ import io
 import json
 import os
 import subprocess
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -29,6 +30,9 @@ CLI = Path(herdr_coord.__file__)
 class MultiRepoTests(RepoFixture):
     def setUp(self):
         super().setUp()
+        if sys.platform != "win32":
+            # Watcher sleep mocks must not interrupt the real ps subprocess's wait loop.
+            self.enterContext(mock.patch.object(subprocess, "time", SimpleNamespace(sleep=time.sleep)))
         environment = dict(os.environ, HERDR_COORD_HERDR=json.dumps(herdr_identity_command()))
         for key in ("HERDR_WORKSPACE_ID", "HERDR_TAB_ID", "HERDR_PANE_ID"):
             environment.pop(key, None)
@@ -153,12 +157,16 @@ class MultiRepoTests(RepoFixture):
         ops.sessions["worker"] = "session-1"
         workspace_id = AGENTS["idle"]["workspace_id"]
         ops.workspace_labels[workspace_id] = "A #7"
+        ops.workspace_worktrees[workspace_id] = {
+            "checkout_path": str(self.a / "worker"), "is_linked_worktree": True,
+        }
         for repo in (self.a, self.b):
             with self.state(repo):
                 registry.create_lane("seo")
                 registry.update(lambda doc: doc["workers"].update(worker={
                     "worker_id": "worker", "agent_name": "worker", "issue": 7,
                     "repo_path": str(repo), "workspace_id": "stale", "pane_id": "stale",
+                    "worktree_path": str(repo / "worker"),
                     "session_id": "session-1", "state": "question", "state_token": "q1",
                     "question_text": "Choose A?", "lane": "main"}))
                 registry.append_event("worker_state", {"worker_id": "worker", "question_text": "Before move"})
@@ -166,7 +174,7 @@ class MultiRepoTests(RepoFixture):
         with mock.patch.object(adapters, "herdr", side_effect=ops.herdr):
             code, output = self.cli("handoff", "worker", "seo", repo=self.a)
         self.assertEqual(code, 0, output)
-        self.assertEqual(ops.renames, [("workspace", "rename", workspace_id, "seo #7")])
+        self.assertEqual(ops.renames, [("workspace", "rename", workspace_id, "seo-A #7")])
         self.assertEqual(self.load(self.b), b_before)
         contexts = {lane: {"lane": lane, "tab_id": f"w1:{lane}", "pane_id": f"w1:{lane}:p1",
                            "workspace_id": "w1", "controller": {

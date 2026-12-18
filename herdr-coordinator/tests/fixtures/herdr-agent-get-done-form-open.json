@@ -1,0 +1,30 @@
+{
+ "id": "cli:agent:get",
+ "result": {
+  "agent": {
+   "agent": "claude",
+   "agent_session": {
+    "agent": "claude",
+    "kind": "id",
+    "source": "herdr:claude",
+    "value": "00000000-0000-0000-0000-000000000000"
+   },
+   "agent_status": "done",
+   "completion_seq": 2219,
+   "cwd": "<cwd>",
+   "focused": false,
+   "foreground_cwd": "<cwd>",
+   "interactive_ready": true,
+   "name": "formprobe",
+   "pane_id": "w2F:pA",
+   "revision": 1,
+   "state_change_seq": 2219,
+   "tab_id": "w2F:t9",
+   "terminal_id": "term_6617f710863c575",
+   "terminal_title": "✳ Form probe",
+   "terminal_title_stripped": "Form probe",
+   "workspace_id": "w2F"
+  },
+  "type": "agent_info"
+ }
+}

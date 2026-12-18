@@ -1,0 +1,17 @@
+⏺ I've traced all three issues: the fax flag never fires because there's no Vault key for organization fax, and the "1984" claim lost its continuity warning in a recent consolidation. The phone numbers landed in name facts because a gap confirmation saved the whole answer to one field. Two of these need a product
+  decision from you before I build, so please let me know how you want them handled. · summary
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Fax flag   Since 1984   Name guard   Submit
+
+  │ #3700: a blank portal field the Vault has no fact for (e.g. 'Organization fax') should get a missing-fact flag in the draft. The current missing-fact card's 'Add this fact' opens a Vault fact, and there is no Vault fact for fax. What should the flag let the applicant do?
+    1. Type it in the field (Recommended)
+       Flag reads that no saved fact answers this field. Its action opens the field's existing editor so they type the fax right there; 'Leave it' closes it. A field that does have a Vault fact keeps today's 'Add this fact'. No new controls.
+    2. Save as stated answer
+       Like Planning's no-slot gaps (#3036): their typed answer is saved on the plan as 'stated by applicant' and the field is rewritten from it. Bigger build.
+    3. Flag only
+       Flag names the missing field; no add action on the card. They use the section's existing 'Write this section'.
+  ❯ 4. Question
+
+  ↑/↓ to navigate · Enter to submit · ctrl+g to edit in Vim · Esc to cancel
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── C9-B missing fact flags ─

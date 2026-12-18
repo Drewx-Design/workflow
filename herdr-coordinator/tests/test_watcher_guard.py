@@ -24,11 +24,11 @@ def lines(output):
 
 
 class WatcherGuardTest(unittest.TestCase):
-    """2026-10-14: two reboots killed every watcher, and boon-town #1892 was then started with
+    """2026-10-14: two reboots killed every watcher, and example-repo #1892 was then started with
     none running. Commands that put work in motion now bring a watcher back first."""
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir()))
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name) / "home"
         env = mock.patch.dict(os.environ, {"HERDR_COORD_HOME": str(self.home)})
@@ -180,12 +180,29 @@ class WatcherGuardTest(unittest.TestCase):
         with mock.patch.object(watch, "watcher_slow", return_value=False), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as output:
             herdr_coord.main(["status"])
-        self.assertIn("watcher: ok (pid 99)", output.getvalue())
+        self.assertIn("watcher: ok (pid 99, heartbeat 0s ago)", output.getvalue())
+
+    def test_status_reports_hung_slow_and_ok_by_heartbeat_age(self):
+        # Live 2026-11-18: pid 49322 held its lock with no heartbeat for over 10 minutes.
+        self.alive = True
+        self.home.mkdir(parents=True, exist_ok=True)
+        now = 1_000_000.0
+        for age, expected in ((5, "watcher: ok (pid 49322, heartbeat 5s ago)"),
+                              (120, "watcher: slow (pid 49322, heartbeat 120s ago)"),
+                              (601, "watcher: hung (pid 49322, heartbeat 601s ago; lock held")):
+            with self.subTest(age=age):
+                (self.home / "heartbeat.json").write_text(
+                    json.dumps({"pid": 49322, "ts": now - age, "poll": 15}), encoding="utf-8")
+                with mock.patch.object(watch.time, "time", return_value=now), \
+                        mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+                    herdr_coord.main(["status"])
+                self.assertIn(expected, output.getvalue())
+                self.assertIn(f"(state root {self.home})", output.getvalue())
 
 
 class ReviveWatchersTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir()))
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
         env = mock.patch.dict(os.environ, {"HERDR_COORD_BASE": str(self.base)})
@@ -240,10 +257,31 @@ class ReviveWatchersTest(unittest.TestCase):
             os.environ["HERDR_COORD_HOME"] = home
             self.assertEqual("watcher_lost" in registry.load()["holds"], held, home)
 
+    def test_restarts_only_insight_panes_left_at_a_shell_prompt(self):
+        screens = {"w1:p2": "\nc2-workflow  ·  example-repo\nNOTHING NEEDS YOU\n",
+                   "w2:p2": "\nuser@mac herdr-coordinator % \n",
+                   "w3:p2": "\nrunning a build...\n",
+                   "w4:p1": "\nuser@mac example-repo % \n"}
+        panes = [{"pane_id": "w1:p2", "label": "Insight"}, {"pane_id": "w2:p2", "label": "Insight"},
+                 {"pane_id": "w3:p2", "label": "Insight"}, {"pane_id": "w4:p1", "agent": "claude"}]
+        runs = []
+
+        def herdr(*args, **kwargs):
+            if args[:2] == ("pane", "list"):
+                return adapters.CommandResult(True, 0, json.dumps({"result": {"panes": panes}}), "")
+            if args[:2] == ("pane", "read"):
+                return adapters.CommandResult(True, 0, screens[args[2]], "")
+            runs.append(args[2])
+            return adapters.CommandResult(True, 0, "", "")
+        ops = type("Ops", (), {"herdr": staticmethod(herdr)})
+        self.assertEqual(herdr_coord._revive_panels(ops), ["w2:p2"])
+        self.assertEqual(runs, ["w2:p2"])
+
     def test_cli_logs_only_runs_that_did_something_and_takes_no_repo(self):
         for outcome in ({"state": "skipped", "reason": "herdr server is not running"},
                         {"state": "revived", "results": [{"state": "launched"}]}):
             with mock.patch.object(herdr_coord, "_revive_watchers", return_value=outcome), \
+                    mock.patch.object(herdr_coord, "_revive_panels", return_value=[]), \
                     mock.patch("sys.stdout", new_callable=io.StringIO):
                 self.assertEqual(herdr_coord.main(["revive-watchers"]), 0)
         log = (self.base / "revive.log").read_text(encoding="utf-8").splitlines()
@@ -265,7 +303,7 @@ class ReviveWatchersTest(unittest.TestCase):
 
 class MergedPrLostTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir()))
         self.addCleanup(self.temp.cleanup)
         env = mock.patch.dict(os.environ, {"HERDR_COORD_HOME": self.temp.name})
         env.start()

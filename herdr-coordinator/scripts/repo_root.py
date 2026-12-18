@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import subprocess
 
+import oscompat
+
 
 def resolve_repo(path):
     """Return the main checkout owning a directory or file, including worktrees."""
@@ -43,8 +45,7 @@ def base_root(base=None):
     if base is None:
         base = os.environ.get("HERDR_COORD_BASE")
     if base is None:
-        local = os.environ.get("LOCALAPPDATA")
-        base = (Path(local) if local else Path.home() / "AppData" / "Local") / "herdr-coordinator"
+        base = oscompat.default_state_base() / "herdr-coordinator"
     return Path(base)
 
 
@@ -52,3 +53,20 @@ def state_root(repo, base=None):
     digest = hashlib.sha256(normalize(repo).encode("utf-8")).hexdigest()[:8]
     # Normalize the name too: differently cased paths must produce one root.
     return base_root(base) / "repos" / f"{slug(normalize(repo))}-{digest}"
+
+
+def brief_path(home, lane):
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", str(lane)).strip("-") or "lane"
+    return Path(home) / "briefs" / f"{name}.md"
+
+
+def brief_role(home, lane):
+    """The lane brief's `Role:` line, for the status roster; None when it has none."""
+    try:
+        lines = brief_path(home, lane).read_text(encoding="utf-8").splitlines()[:10]
+    except (OSError, UnicodeDecodeError):
+        return None
+    for line in lines:
+        if line.startswith("Role:"):
+            return " ".join(line[len("Role:"):].split())[:200] or None
+    return None

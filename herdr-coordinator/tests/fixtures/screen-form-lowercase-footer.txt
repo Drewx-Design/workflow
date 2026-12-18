@@ -1,0 +1,18 @@
+
+
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Tightens at
+
+  │ The pre-user CI policy needs an event that ends it and brings back the stricter rules. The first-users cohort (up to 5 hand-recruited orgs, free first applications) can start once #3325 is done, which may be only weeks away. Whatever you choose,
+  │ tenancy leaks, secret leaks, data loss and a broken build always block a merge. Which event should end the looser policy?
+  ❯ 1. First paying customer (Recommended)
+       Cohort orgs are protected by the always-block list. The looser rules (nightly full suite, deletion on evidence) last until someone pays.
+    2. First cohort invite
+       The moment real org data can be in production. Safest, but the looser policy may only last a few weeks.
+    3. Fixed review date
+       For example 2027-03-01, or the first paying customer if that comes sooner. An agent flags it to you on that date.
+    4. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── C11-B The CI change policy was written ─

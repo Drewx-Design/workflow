@@ -91,6 +91,89 @@ class PromptRelayConfirmationTests(unittest.TestCase):
         self.assertFalse(actions._confirmed(self.action(), [user("x"), record]))
 
 
+class PromptTypedIntoUnwrittenFormTests(unittest.TestCase):
+    """A prompt relay typed while a question form was open but not yet in the transcript becomes the
+    form's free-text answer (c5-planning-broad-brush, 2026-12-01, records 1083-1085)."""
+
+    QUESTION = "Where should the length target be edited?"
+
+    def ask(self, tool_id="toolu_form"):
+        return {"type": "assistant", "isSidechain": False, "message": {
+            "id": "msg_form", "role": "assistant", "stop_reason": "tool_use", "content": [{
+                "type": "tool_use", "id": tool_id, "name": "AskUserQuestion", "input": {"questions": [{
+                    "question": self.QUESTION, "header": "Length", "multiSelect": False,
+                    "options": [{"label": "In place", "description": "An input in the popover"},
+                                {"label": "Chat only", "description": "Ask in Chat"}]}]}}]}}
+
+    def answer(self, value, tool_id="toolu_form"):
+        # The answer record's shape: content text plus the structured toolUseResult.
+        return {"type": "user", "isSidechain": False, "toolUseResult": {
+                    "questions": self.ask(tool_id)["message"]["content"][0]["input"]["questions"],
+                    "answers": {self.QUESTION: value}, "annotations": {}},
+                "message": {"role": "user", "content": [{
+                    "type": "tool_result", "tool_use_id": tool_id,
+                    "content": f'The user answered: "{self.QUESTION}"="{value}". Read the answers carefully.'}]}}
+
+    def thinking(self):
+        return {"type": "assistant", "isSidechain": False,
+                "message": {"id": "msg_form", "role": "assistant", "content": [{"type": "thinking", "thinking": ""}]}}
+
+    def action(self, text=LONG):
+        # The send was recorded before the form's records were written.
+        return {"text": text, "transport": "prompt", "transcript_position": 1, "created_at": 0}
+
+    def test_relay_recorded_as_the_forms_answer_is_confirmed(self):
+        records = [user("earlier"), self.thinking(), self.ask(), self.answer(LONG)]
+        self.assertTrue(actions._confirmed(self.action(), records))
+        # Surrounding whitespace is the only difference allowed, as for a pasted prompt.
+        self.assertTrue(actions._confirmed(self.action(), [user("earlier"), self.ask(), self.answer(f"\n{LONG}\n")]))
+
+    def test_relay_quoted_inside_a_longer_answer_is_not_confirmed(self):
+        for value in (f"Earlier note: {LONG}", f"{LONG} Also check the cap.", "In place"):
+            with self.subTest(value=value[:30]):
+                records = [user("earlier"), self.ask(), self.answer(value)]
+                self.assertFalse(actions._confirmed(self.action(), records))
+
+    def test_an_answer_before_the_send_or_on_a_sidechain_is_not_confirmed(self):
+        before = {"text": LONG, "transport": "prompt", "transcript_position": 2}
+        self.assertFalse(actions._confirmed(before, [self.ask(), self.answer(LONG), user("later")]))
+        sidechain = dict(self.answer(LONG), isSidechain=True)
+        self.assertFalse(actions._confirmed(self.action(), [user("earlier"), self.ask(), sidechain]))
+
+    def test_a_short_relay_never_maps_to_an_option_on_the_prompt_path(self):
+        # The form transport turns "1" into the first option's label; a typed prompt does not.
+        records = [user("earlier"), self.ask(), self.answer("In place")]
+        self.assertFalse(actions._confirmed(self.action("1"), records))
+        self.assertTrue(actions._confirmed(self.action("1"), [user("earlier"), self.ask(), self.answer("1")]))
+        self.assertFalse(actions._confirmed(self.action("  "), [user("earlier"), self.ask(), self.answer("")]))
+
+    def test_a_form_written_before_the_send_with_the_answer_after_it_confirms(self):
+        records = [self.ask(), user("earlier"), self.answer(LONG)]
+        self.assertTrue(actions._confirmed(dict(self.action(), transcript_position=2), records))
+
+    def test_declined_multi_question_and_non_string_answers(self):
+        declined = self.answer(LONG)
+        declined["toolUseResult"] = "User rejected tool use"
+        self.assertFalse(actions._confirmed(self.action(), [user("earlier"), self.ask(), declined]))
+        multi_select = self.answer(LONG)
+        multi_select["toolUseResult"]["answers"] = {self.QUESTION: [LONG]}
+        self.assertFalse(actions._confirmed(self.action(), [user("earlier"), self.ask(), multi_select]))
+        # Two questions: the relay is the free-text answer to one, the other picked an option.
+        ask, answer = self.ask(), self.answer(LONG)
+        second = {"question": "Which unit?", "header": "Unit", "multiSelect": False,
+                  "options": [{"label": "Words", "description": ""}, {"label": "Characters", "description": ""}]}
+        ask["message"]["content"][0]["input"]["questions"].append(second)
+        answer["toolUseResult"]["answers"] = {"Which unit?": "Words", self.QUESTION: LONG}
+        self.assertTrue(actions._confirmed(self.action(), [user("earlier"), ask, answer]))
+        answer["toolUseResult"]["answers"] = {"Which unit?": "Words", self.QUESTION: "In place"}
+        self.assertFalse(actions._confirmed(self.action(), [user("earlier"), ask, answer]))
+
+    def test_an_ordinary_typed_prompt_still_confirms(self):
+        self.assertTrue(actions._confirmed(self.action(), [user("earlier"), user(LONG)]))
+        self.assertTrue(actions._confirmed(self.action(), [user("earlier"), user(pasted(LONG))]))
+        self.assertFalse(actions._confirmed(self.action(), [user("earlier"), user("something else")]))
+
+
 class DeclinedFormTests(unittest.TestCase):
     def test_declined_form_string_result_does_not_crash(self):
         # Producer capture from norm-291 (2026-10-07): toolUseResult "User rejected tool use".
@@ -105,7 +188,7 @@ class PollIsolationTests(unittest.TestCase):
     def test_one_worker_error_does_not_stop_polling_the_others(self):
         from unittest import mock
         import watch
-        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HERDR_COORD_HOME": home}):
+        with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as home, mock.patch.dict(os.environ, {"HERDR_COORD_HOME": home}):
             registry.update(lambda doc: doc["workers"].update({
                 "bad": {"worker_id": "bad", "issue": 1, "state": "running"},
                 "good": {"worker_id": "good", "issue": 2, "state": "running"}}))
@@ -128,7 +211,7 @@ class PollIsolationTests(unittest.TestCase):
 
 
 class AskWrittenBeforeAnswerTests(unittest.TestCase):
-    """Producer capture from taste-swipe #39 (Claude Code 2.1.293): the AskUserQuestion
+    """Producer capture from example-app #39 (Claude Code 2.1.293): the AskUserQuestion
     record is written when asked, before the relay's position and before the answer."""
 
     def setUp(self):
@@ -158,7 +241,7 @@ class AskWrittenBeforeAnswerTests(unittest.TestCase):
 
 
 class TrailingNoticeTests(unittest.TestCase):
-    """Producer capture from taste-swipe #39: the worker ended its turn with a
+    """Producer capture from example-app #39: the worker ended its turn with a
     plain-text question, then a <task-notification> arrived that it never took up."""
 
     def setUp(self):
@@ -439,7 +522,7 @@ class ReopenedWorkerTests(unittest.TestCase):
 
 class Utf8OutputTests(unittest.TestCase):
     def test_event_with_non_cp1252_text_prints_under_cp1252_console(self):
-        with tempfile.TemporaryDirectory() as home:
+        with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as home:
             env = dict(os.environ, HERDR_COORD_HOME=home, PYTHONIOENCODING="cp1252")
             env.pop("PYTHONUTF8", None)
             old = os.environ.get("HERDR_COORD_HOME")

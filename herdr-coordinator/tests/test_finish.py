@@ -5,6 +5,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import copy
+import json
 import os
 import subprocess
 import tempfile
@@ -14,6 +15,8 @@ from datetime import datetime, timezone
 
 import adapters
 import finish
+import herdr_coord
+import start
 import transcript
 
 
@@ -66,9 +69,11 @@ class FakeOps:
         self.checks = success([check()])
         self.agent = failure("No agent occupies the pane", "agent_not_found")
         self.close = success({"result": {}})
+        self.workspace = success(json.loads((FIXTURE.parent / "herdr-workspace-get-main.json").read_text(encoding="utf-8")))
         self.git_status = success()
         self.git_diff = success()
         self.pr_view = success(pr(state="MERGED", number=309))
+        self.issue_view = success({"state": "CLOSED"})
 
     def _reply(self, command, args, kwargs, result):
         self.calls.append((command, args, kwargs))
@@ -83,12 +88,16 @@ class FakeOps:
             return self._reply("gh", args, kwargs, self.checks)
         if args[:2] == ("pr", "view"):
             return self._reply("gh", args, kwargs, self.pr_view)
+        if args[:2] == ("issue", "view"):
+            return self._reply("gh", args, kwargs, self.issue_view)
         raise AssertionError(f"unexpected gh command: {args}")
 
     def herdr(self, *args, **kwargs):
         replies = {
             ("agent", "get"): self.agent,
             ("workspace", "close"): self.close,
+            ("workspace", "get"): self.workspace,
+            ("pane", "close"): self.close,
         }
         if args[:2] not in replies:
             raise AssertionError(f"unexpected herdr command: {args}")
@@ -104,7 +113,7 @@ class FakeOps:
 
 class FinishTest(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
+        temporary = tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir()))
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.repo = self.root / "repo"
@@ -117,15 +126,21 @@ class FinishTest(unittest.TestCase):
             "branch": "issue/7", "agent_name": "issue-7-probe", "workspace_id": "workspace-7",
         }
         self.ops = FakeOps()
+        self.ops.workspace.data["result"]["workspace"].update(
+            workspace_id="workspace-7", worktree={"checkout_path": str(self.worktree), "is_linked_worktree": True})
         self.config = {}
         self.final = "Please tell me which product behavior you want."
         self.records = records_with_final(self.final)
 
-    def verify(self):
+    def verify(self, *, handoff_note=None):
         before = copy.deepcopy((self.worker, self.config, self.records))
         decision = finish.verify_done(self.worker, ops=self.ops, config=self.config, now=NOW, records=self.records)
         self.assertEqual((self.worker, self.config, self.records), before)
-        self.assertEqual(set(decision), {"state", "pr", "url", "no_ci", "overdue", "detail", "final_message"})
+        keys = {"state", "pr", "url", "no_ci", "overdue", "detail", "final_message"}
+        if handoff_note is not None:
+            keys.add("handoff_note")
+            self.assertEqual(decision.get("handoff_note"), handoff_note)
+        self.assertEqual(set(decision), keys)
         return decision
 
     def artifact(self, path="docs/plans/x-requirements.md"):
@@ -162,10 +177,89 @@ class FinishTest(unittest.TestCase):
                 self.assertIsNone(result["final_message"])
                 self.assertEqual(self.ops.calls[0][1], (
                     "pr", "list", "--head", "issue/7", "--state", "all", "--json",
-                    "number,state,url,createdAt,mergedAt",
+                    "number,state,url,createdAt,mergedAt,isDraft,headRefOid",
                 ))
                 self.assertEqual(self.ops.calls[1][1], ("pr", "checks", "42", "--json", "name,state,bucket"))
                 self.assertTrue(all(call[2]["cwd"] == str(self.repo) for call in self.ops.calls))
+
+    def test_verify_done_recognizes_only_a_closing_handoff_before_pr_proof(self):
+        note = "/tmp/worker notes/handoff.md"
+        block = f"```\n/ce-handoff resume {note}\n```"
+        for text in (
+            f"{block}\n\nMore prose.",
+            f"{block}\n\n```\nLater code.\n```",
+            f"```\nEarlier code.\n```\n/ce-handoff resume {note}\n```",
+            f"````\n{block}\n````",
+            "```\n/ce-handoff resume notes/handoff.md\n```",
+            "```\n/ce-handoff resume /tmp/handoff.txt\n```",
+            f"```\n/ce-handoff resume {note}\nExtra line.\n```",
+        ):
+            with self.subTest(text=text):
+                self.records = records_with_final(text)
+                self.assertEqual(self.verify()["state"], "done")
+
+        self.ops.calls.clear()
+        final = f"Progress saved.\n\n{block}\n \t\n"
+        self.records = records_with_final(final)
+        result = self.verify(handoff_note=note)
+        self.assertEqual(result["state"], "ended_without_proof")
+        self.assertEqual(result["detail"], "handoff written: run fresh")
+        self.assertEqual(result["final_message"], final)
+        self.assertEqual(self.ops.calls, [])
+
+    def test_verify_done_recognizes_handoff_for_a_worker_without_an_issue(self):
+        note = "/tmp/handoff.md"
+        self.worker.pop("issue")
+        self.records = records_with_final(f"```\n/ce-handoff resume {note}\n```")
+        self.assertEqual(self.verify(handoff_note=note)["state"], "ended_without_proof")
+        self.assertEqual(self.ops.calls, [])
+
+    def test_verify_done_recognizes_handoff_before_document_proof(self):
+        artifact = self.artifact()
+        self.worker_wrote("docs/plans/x-requirements.md")
+        note = "/tmp/handoff.md"
+        summary = f"Saved `{artifact}`."
+        for command in ("ce-brainstorm", "ce-plan"):
+            with self.subTest(command=command):
+                self.worker["entry_command"] = command
+                self.records = records_with_final(summary)
+                self.assertEqual(self.verify()["state"], "done")
+
+                self.ops.calls.clear()
+                self.records = records_with_final(f"{summary}\n\n```\n/ce-handoff resume {note}\n```")
+                self.assertEqual(self.verify(handoff_note=note)["state"], "ended_without_proof")
+                self.assertEqual(self.ops.calls, [])
+
+    def test_verify_done_requires_a_changed_head_after_fresh_for_the_same_pr(self):
+        self.worker["fresh_from_pr"] = {"number": 42, "head_sha": "old-head"}
+        for state in ("OPEN", "MERGED"):
+            with self.subTest(state=state):
+                self.ops.calls.clear()
+                self.ops.prs = success([dict(pr(state=state), headRefOid="old-head")])
+                result = self.verify()
+                self.assertEqual(result["state"], "ended_without_proof")
+                self.assertEqual(result["detail"], "no new PR or PR update since the fresh session")
+                self.assertEqual(result["final_message"], self.final)
+                self.assertEqual([call[1][:2] for call in self.ops.calls], [("pr", "list")])
+
+        self.ops.prs = success([dict(pr(), headRefOid="new-head")])
+        self.ops.checks = success([check(bucket="pending")])
+        self.assertEqual(self.verify()["state"], "awaiting_checks")
+        self.ops.checks = success([check()])
+        result = self.verify()
+        self.assertEqual(result["state"], "done")
+        self.assertEqual(result["pr"], 42)
+
+    def test_verify_done_uses_a_new_pr_number_after_fresh(self):
+        self.worker["fresh_from_pr"] = {"number": 42, "head_sha": "old-head"}
+        self.ops.prs = success([
+            dict(pr(number=42, age=60), headRefOid="old-head"),
+            dict(pr(number=43, age=120), headRefOid="old-head"),
+        ])
+        result = self.verify()
+        self.assertEqual(result["state"], "done")
+        self.assertEqual(result["pr"], 43)
+        self.assertEqual(self.ops.calls[-1][1], ("pr", "checks", "43", "--json", "name,state,bucket"))
 
     def test_pending_checks_never_overdue_and_can_become_done(self):
         for age in (120, 3600, 7200):
@@ -259,6 +353,174 @@ class FinishTest(unittest.TestCase):
             with self.subTest(declaration=declaration):
                 self.config["no_ci_repos"] = declaration
                 self.assertEqual(self.verify()["state"], "awaiting_checks")
+
+    def test_non_draft_checks_keep_existing_results_with_a_configured_guard(self):
+        self.config["draft_guard_check"] = "ci"
+        for age in (120, 660):
+            for bucket, state in (("pass", "done"), ("pending", "awaiting_checks"),
+                                  ("fail", "ended_without_proof"), ("cancel", "ended_without_proof"),
+                                  ("skipping", "ended_without_proof")):
+                with self.subTest(age=age, bucket=bucket):
+                    self.ops.prs = success([dict(pr(age=age), isDraft=False)])
+                    self.ops.checks = success([check("ci", bucket)])
+                    self.assertEqual(self.verify()["state"], state)
+        self.ops.checks = success([])
+        self.assertEqual(self.verify()["state"], "awaiting_checks")
+
+    def test_young_draft_awaits_checks_regardless_of_check_results(self):
+        self.config["draft_guard_check"] = "ci"
+        for checks in ([], [check()], [check(bucket="fail")], [check(bucket="pending")],
+                       [check(bucket="cancel")], [check("ci", "fail")]):
+            with self.subTest(checks=checks):
+                self.ops.prs = success([dict(pr(age=finish.NO_CI_GRACE - 1), isDraft=True)])
+                self.ops.checks = success(checks)
+                self.assertEqual(self.verify()["state"], "awaiting_checks")
+
+    def test_old_draft_with_pending_guard_awaits_checks(self):
+        self.config["draft_guard_check"] = "ci"
+        self.ops.prs = success([dict(pr(age=660), isDraft=True)])
+        for others in ([], [check()], [check(bucket="skipping")]):
+            for response in (success, lambda data: failure("checks pending", data=data)):
+                with self.subTest(others=others, response=response):
+                    self.ops.checks = response([check("ci", "pending"), *others])
+                    result = self.verify()
+                    self.assertEqual(result["state"], "awaiting_checks")
+                    self.assertEqual(result["detail"], "checks pending")
+
+    def test_old_draft_without_pending_or_real_failures_is_done(self):
+        self.config["draft_guard_check"] = "ci"
+        self.ops.prs = success([dict(pr(age=660), isDraft=True)])
+        for guard in (None, "pass", "fail", "cancel", "skipping"):
+            for others in ([], [check()], [check(bucket="skipping")],
+                           [check(), check("lint", "skipping")]):
+                with self.subTest(guard=guard, others=others):
+                    self.ops.checks = success([check("ci", guard)] + others if guard else others)
+                    result = self.verify()
+                    self.assertEqual(result["state"], "done")
+                    self.assertNotIn(result["state"], start.SLOT_STATES)
+                    self.assertEqual(result["pr"], 42)
+                    self.assertIn("draft", result["detail"].lower())
+
+    def test_old_draft_with_other_pending_check_awaits_checks(self):
+        self.config["draft_guard_check"] = "ci"
+        self.ops.prs = success([dict(pr(age=660), isDraft=True)])
+        for guard in (None, "pass", "fail", "cancel", "skipping", "pending"):
+            with self.subTest(guard=guard):
+                checks = [check("tests", "pending")]
+                self.ops.checks = success(checks + [check("ci", guard)] if guard else checks)
+                result = self.verify()
+                self.assertEqual(result["state"], "awaiting_checks")
+                self.assertEqual(result["detail"], "checks pending")
+
+    def test_old_draft_real_failure_precedes_pending_checks_and_guard(self):
+        self.config["draft_guard_check"] = "ci"
+        self.ops.prs = success([dict(pr(age=660), isDraft=True)])
+        for bucket in ("fail", "cancel"):
+            for guard in (None, "pass", "fail", "cancel", "skipping", "pending"):
+                for response in (success, lambda data: failure("checks failed", data=data)):
+                    with self.subTest(bucket=bucket, guard=guard, response=response):
+                        checks = [check("tests", bucket), check("deploy", "pending")]
+                        self.ops.checks = response(checks + [check("ci", guard)] if guard else checks)
+                        result = self.verify()
+                        self.assertEqual(result["state"], "ended_without_proof")
+                        self.assertIn(f"tests ({bucket})", result["detail"])
+                        self.assertNotIn("ci (", result["detail"])
+                        self.assertEqual(result["final_message"], self.final)
+
+    def test_old_check_free_draft_records_pr_and_draft_note_at_grace(self):
+        for age in (finish.NO_CI_GRACE, finish.NO_CI_GRACE + 1):
+            for response in (success([]), failure("no checks reported"), failure("No checks were reported")):
+                with self.subTest(age=age, response=response):
+                    self.ops.prs = success([dict(pr(age=age), isDraft=True)])
+                    self.ops.checks = response
+                    result = self.verify()
+                    self.assertEqual(result["state"], "done")
+                    self.assertEqual(result["pr"], 42)
+                    self.assertEqual(result["url"], "https://example.test/pull/42")
+                    self.assertIn("draft", result["detail"].lower())
+                    self.assertFalse(result["no_ci"])
+
+    def test_draft_failing_guard_and_thirteen_skipped_checks_is_done(self):
+        self.config["draft_guard_check"] = "ci"
+        self.ops.prs = success([dict(pr(age=660), isDraft=True)])
+        checks = [check("ci", "fail"), *[check(f"lane-{n}", "skipping") for n in range(13)]]
+        for response in (success(checks), failure("checks failed", data=checks)):
+            with self.subTest(returncode=response.returncode):
+                self.ops.checks = response
+                result = self.verify()
+                self.assertEqual(result["state"], "done")
+                self.assertEqual(result["pr"], 42)
+                self.assertIn("draft", result["detail"].lower())
+
+    def test_draft_without_guard_counts_every_check(self):
+        self.ops.prs = success([dict(pr(age=660), isDraft=True)])
+        for bucket, state in (("pass", "done"), ("skipping", "done"),
+                              ("fail", "ended_without_proof"), ("cancel", "ended_without_proof"),
+                              ("pending", "awaiting_checks")):
+            with self.subTest(bucket=bucket):
+                self.ops.checks = success([check("ci", bucket)])
+                self.assertEqual(self.verify()["state"], state)
+
+    def test_declared_no_ci_draft_uses_same_draft_path(self):
+        self.config.update(no_ci_repos=[str(self.repo)], draft_guard_check="ci")
+        for age, state in ((finish.NO_CI_GRACE - 1, "awaiting_checks"), (finish.NO_CI_GRACE, "done")):
+            for checks in ([], [check("ci", "fail"), check("lane", "skipping")]):
+                with self.subTest(age=age, checks=checks):
+                    self.ops.prs = success([dict(pr(age=age), isDraft=True)])
+                    self.ops.checks = success(checks)
+                    result = self.verify()
+                    self.assertEqual(result["state"], state)
+                    self.assertFalse(result["no_ci"])
+                    if state == "done":
+                        self.assertIn("draft", result["detail"].lower())
+
+    def test_non_boolean_or_missing_is_draft_keeps_non_draft_behavior(self):
+        self.config["draft_guard_check"] = "ci"
+        for value in (False, None, 0, 1, "true", "false", [], {}):
+            for response, state in ((success([]), "awaiting_checks"),
+                                    (success([check("ci", "fail")]), "ended_without_proof"),
+                                    (failure("checks failed", data=[check("ci", "fail")]), "awaiting_checks")):
+                with self.subTest(value=value, response=response):
+                    self.ops.prs = success([dict(pr(age=660), isDraft=value)])
+                    self.ops.checks = response
+                    self.assertEqual(self.verify()["state"], state)
+        del self.ops.prs.data[0]["isDraft"]
+        self.assertEqual(self.verify()["state"], "awaiting_checks")
+
+    def test_draft_with_unknown_creation_time_cannot_finish(self):
+        self.ops.prs = success([dict(pr(age=660), isDraft=True, createdAt="invalid")])
+        self.ops.checks = success([check()])
+        self.assertEqual(self.verify()["state"], "awaiting_checks")
+
+    def test_draft_lookup_errors_and_invalid_check_data_cannot_finish(self):
+        self.ops.prs = success([dict(pr(age=660), isDraft=True)])
+        for response in (failure("HTTP 503"), TimeoutError("timed out"),
+                         adapters.CommandResult(False, None, "", "timed out", [check()]),
+                         success(None), success({}), success([check(bucket="unknown")]),
+                         failure("checks failed", data=[check(bucket="unknown")])):
+            with self.subTest(response=response):
+                self.ops.checks = response
+                self.assertEqual(self.verify()["state"], "awaiting_checks")
+
+    def test_latest_open_pr_controls_draft_handling(self):
+        self.ops.prs = success([dict(pr(age=700, number=40), isDraft=False),
+                                dict(pr(age=660), isDraft=True),
+                                dict(pr(age=600, state="MERGED", number=43), isDraft=False)])
+        self.ops.checks = success([])
+        result = self.verify()
+        self.assertEqual(result["state"], "done")
+        self.assertEqual(result["pr"], 42)
+        self.ops.prs.data.append(dict(pr(age=600, number=44), isDraft=False))
+        result = self.verify()
+        self.assertEqual(result["state"], "awaiting_checks")
+        self.assertEqual(result["pr"], 44)
+
+    def test_draft_guard_config_requires_non_empty_string_and_strips_whitespace(self):
+        self.assertEqual(herdr_coord._config_value("draft_guard_check", "  ci \t"), "ci")
+        for value in ("", " \t\n", None, 1, True, []):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "draft_guard_check"):
+                    herdr_coord._config_value("draft_guard_check", value)
 
     def test_brainstorm_existing_relative_and_absolute_artifacts(self):
         self.worker["entry_command"] = "ce-brainstorm"
@@ -714,10 +976,33 @@ class FinishTest(unittest.TestCase):
         self.assertEqual(self.worker, before)
         self.assertEqual([(call[0], call[1]) for call in self.ops.calls[1:]], [
             ("herdr", ("agent", "get", "issue-7-probe")),
+            ("herdr", ("workspace", "get", "workspace-7")),
             ("herdr", ("workspace", "close", "workspace-7")),
         ])
         self.assertTrue(self.worktree.exists())
         self.assertTrue(all("--force" not in call[1] and "branch" not in call[1] for call in self.ops.calls))
+
+    def test_cleanup_tabbed_issue_closes_only_its_pane(self):
+        self.worker.update(state="done", workspace_id="w17", tab_id="w17:t2", pane_id="w17:p2")
+        self.ops.prs = success([pr(state="MERGED")])
+        workspace = self.ops.workspace
+        for linked in (False, True, None):
+            workspace.data["result"]["workspace"]["worktree"] = {
+                "checkout_path": str(self.repo), "is_linked_worktree": linked,
+            }
+            self.ops.workspace = workspace if linked is not None else failure("Workspace not found", "workspace_not_found")
+            for agent in (failure("No agent occupies the pane", "agent_not_found"), self.alive("idle")):
+                with self.subTest(linked=linked, agent_present=agent.ok):
+                    self.ops.calls.clear()
+                    self.ops.agent = agent
+
+                    self.assertTrue(finish.cleanup(self.worker, ops=self.ops)["cleaned"])
+
+                    calls = [args for kind, args, _ in self.ops.calls if kind == "herdr"]
+                    self.assertIn(("workspace", "get", "w17"), calls)
+                    self.assertIn(("pane", "close", "w17:p2"), calls)
+                    self.assertFalse(any(args[:2] == ("workspace", "close") for args in calls))
+                    self.assertTrue(self.worktree.is_dir())
 
     def test_cleanup_abandoned_worker_needs_no_pr_but_still_requires_exit(self):
         self.worker["abandoned"] = True
@@ -743,7 +1028,8 @@ class FinishTest(unittest.TestCase):
 
                 self.assertTrue(result["cleaned"])
                 self.assertIn("branch retained", result["reason"])
-                expected = [("herdr", ("workspace", "close", workspace))] if workspace else []
+                expected = [("herdr", ("workspace", "get", workspace)),
+                            ("herdr", ("workspace", "close", workspace))] if workspace else []
                 self.assertEqual([(kind, args) for kind, args, _ in self.ops.calls], expected)
                 self.assertEqual(self.worker, before)
 
@@ -867,7 +1153,7 @@ class FinishTest(unittest.TestCase):
                 self.assertEqual(self.verify()["state"], expected)
 
     def test_cleanup_leaves_node_modules_junctions_and_their_targets_untouched(self):
-        # Live 2026-10-15 (an observed incident): the worktree's node_modules was a junction to the main
+        # Live 2026-10-15 (example-repo #2411): the worktree's node_modules was a junction to the main
         # checkout's, and `git worktree remove` (no --force) emptied the main checkout's node_modules.
         def git(*args, cwd, **kwargs):
             subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True)
@@ -920,7 +1206,7 @@ class FinishTest(unittest.TestCase):
         self.ops.close = failure("workspace close refused", "close_refused")
         self.ops.calls.clear()
         self.assertEqual(finish.cleanup(self.worker, ops=self.ops), {"cleaned": False, "reason": "workspace close refused"})
-        self.assertEqual(len(self.ops.calls), 3)
+        self.assertEqual(len(self.ops.calls), 4)
 
     def test_cleanup_checks_recorded_pr_instead_of_an_older_merged_pr(self):
         self.worker["pr"] = 42
@@ -932,7 +1218,7 @@ class FinishTest(unittest.TestCase):
         return success({"result": {"agent": {"agent_status": status}}})
 
     def test_cleanup_closes_an_idle_finished_worker_with_a_clean_worktree(self):
-        # the user, 2026-10-13: cleanup may close a finished worker's window itself.
+        # Drew, 2026-10-13: cleanup may close a finished worker's window itself.
         self.ops.prs = success([pr(state="MERGED")])
         for state in ("done", "awaiting_merge", "ended_without_proof", "quota_wait"):
             for status in ("idle", "done"):
@@ -944,11 +1230,12 @@ class FinishTest(unittest.TestCase):
                     self.assertEqual([(call[0], call[1][:2]) for call in self.ops.calls[1:]], [
                         ("herdr", ("agent", "get")),
                         ("herdr", ("agent", "get")),  # still idle just before the close
+                        ("herdr", ("workspace", "get")),
                         ("herdr", ("workspace", "close")),
                     ])
 
     def test_cleanup_abandon_closes_a_failed_starts_idle_session(self):
-        # an observed incident: the session a failed start left open could not be closed by any command.
+        # example-repo #2422: the session a failed start left open could not be closed by any command.
         self.worker.update(state="start_failed", abandoned=True)
         self.ops.prs = AssertionError("abandoned worker must not query GitHub")
         for status, cleaned in (("idle", True), ("working", False)):
@@ -1030,6 +1317,172 @@ class FinishTest(unittest.TestCase):
         self.assertFalse(result["cleaned"])
         self.assertIn("HTTP 503", result["reason"])
         self.assertEqual(len(self.ops.calls), 1)
+
+
+class FollowupReasonsTest(unittest.TestCase):
+    def setUp(self):
+        self.worker = {"worker_id": "repo#7", "issue": 7, "pr": 42, "state": "done",
+                       "repo_path": "/repo", "last_change": NOW, "final_message": "Delivered."}
+        self.doc = {"actions": {}}
+        self.ops = FakeOps()
+        self.ops.pr_view = success({"state": "MERGED", "body": "## Decisions and open uncertainty\nNone.\n",
+                                    "closingIssuesReferences": [{"number": 7}]})
+
+    def reasons(self):
+        before = copy.deepcopy((self.worker, self.doc))
+        result = finish.followup_reasons(self.worker, self.doc, self.ops)
+        self.assertEqual((self.worker, self.doc), before)
+        return result
+
+    def test_closeout_clear_merged_pr_uses_real_gh_fields(self):
+        self.assertEqual(self.reasons(), [])
+        self.assertEqual(self.ops.calls, [
+            ("gh", ("pr", "view", "42", "--json", "state,body,closingIssuesReferences,mergedAt,headRefOid"),
+             {"cwd": "/repo", "timeout": finish.COMMAND_TIMEOUT}),
+        ])
+
+    def test_closeout_skips_no_pr_and_unmerged_pr(self):
+        for state in ("OPEN", "CLOSED", None):
+            with self.subTest(state=state):
+                self.ops.calls.clear()
+                self.worker["pr"] = 42 if state else None
+                self.ops.pr_view.data["state"] = state
+                self.assertIsNone(self.reasons())
+                self.assertEqual(len(self.ops.calls), 1 if state else 0)
+
+    def test_closeout_ignores_open_issue_pr_body_notes_and_final_message_words(self):
+        # Bundle child PRs do not close their issue until the bundle lands on main; PR notes and
+        # final-message wording no longer hold clean, merged tabs open.
+        self.ops.pr_view.data["closingIssuesReferences"] = [{"number": 70}]
+        self.ops.issue_view = success({"state": "OPEN"})
+        self.ops.pr_view.data["body"] = (
+            "## Summary\nPLAN-GAP: more work is needed.\n"
+            "## Decisions and open uncertainty\nTODO: follow-up remaining.\n")
+        self.worker["final_message"] = "Merged; remaining follow-up TODO."
+        self.assertEqual(self.reasons(), [])
+
+    def test_closeout_holds_dirty_or_unpushed_worktree(self):
+        tree = tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir()))
+        self.addCleanup(tree.cleanup)
+        self.worker["worktree_path"] = tree.name
+        self.ops.pr_view.data["headRefOid"] = "abc123"
+
+        def mock_git(status_out="", head_out="abc123\n", ahead_res=None):
+            def git(*args, **kwargs):
+                if args == ("status", "--porcelain"):
+                    return adapters.CommandResult(True, 0, status_out, "")
+                if args == ("rev-parse", "HEAD"):
+                    return adapters.CommandResult(True, 0, head_out, "")
+                if args == ("rev-list", "--count", "@{u}..HEAD"):
+                    return ahead_res if ahead_res is not None else adapters.CommandResult(True, 0, "0\n", "")
+                raise AssertionError(f"unexpected git: {args}")
+            self.ops.git = git
+
+        # Clean & HEAD matches merged PR headRefOid (even with upstream gone): closes immediately.
+        mock_git(status_out="", head_out="abc123\n", ahead_res=failure("no upstream"))
+        self.assertEqual(self.reasons(), [])
+
+        # Dirty worktree holds open.
+        mock_git(status_out=" M src/app.ts\n", head_out="abc123\n")
+        self.assertEqual(self.reasons(), ["worktree has uncommitted changes"])
+
+        # Unpushed local commit (HEAD differs from merged PR tip and upstream is ahead or gone) holds open.
+        mock_git(status_out="", head_out="def456\n", ahead_res=adapters.CommandResult(True, 0, "1\n", ""))
+        self.assertEqual(self.reasons(), ["worktree has unpushed commits"])
+        mock_git(status_out="", head_out="def456\n", ahead_res=failure("no upstream"))
+        self.assertEqual(self.reasons(), ["worktree has unpushed commits"])
+
+    def test_closeout_only_a_relay_after_done_or_a_typed_turn_is_a_signal(self):
+        for kind, worker_id, when, expected in (
+                ("relay", "repo#7", NOW - 1, []), ("relay", "repo#7", NOW, []),
+                ("relay", "repo#8", NOW + 1, []), ("nudge", "repo#7", NOW + 1, []),
+                ("relay", "repo#7", NOW + 1, ["more was asked of it after it finished"])):
+            with self.subTest(kind=kind, worker_id=worker_id, when=when):
+                self.doc["actions"] = {"a": {"kind": kind, "worker_id": worker_id, "created_at": when}}
+                self.assertEqual(self.reasons(), expected)
+        self.doc["actions"] = {}
+        self.worker["typed_turn"] = {"at": NOW + 1}
+        self.assertEqual(self.reasons(), ["more was asked of it after it finished"])
+
+    def test_closeout_merge_housekeeping_after_finishing_is_not_follow_up(self):
+        # Drew's own turns into the fixer workers (2026-11-19), typo included.
+        for text in ("Okay, mark ready and auto merge.", "ok, mark ready adn auto merge",
+                     "So I'm confused. Did it merge or did it not?", "Update the branch from main, then auto-merge #3003",
+                     "mark it ready for review and auto merge"):
+            with self.subTest(typed=text):
+                self.worker.update(typed_turn=True, typed_prompts=[text])
+                self.assertEqual(self.reasons(), [])
+            with self.subTest(relayed=text):
+                self.worker.pop("typed_turn"), self.worker.pop("typed_prompts")
+                self.doc["actions"] = {"a": {"kind": "relay", "worker_id": "repo#7", "created_at": NOW + 1,
+                                             "text": text}}
+                self.assertEqual(self.reasons(), [])
+                self.doc["actions"] = {}
+
+    def test_closeout_a_real_request_after_finishing_still_holds_it_open(self):
+        for text in ("Mark ready, but first fix the typo in the heading", "also add a test, then auto merge",
+                     "Just to check, you just filed the issue for 3005, and so we can deal with that later. But "
+                     "the rest of it, let's mark it ready and auto-merge.", "add the missing check",
+                     "Looks wrong to me", "Please review it then merge", "update it then merge"):
+            with self.subTest(text=text):
+                self.worker.update(typed_turn=True, typed_prompts=["ok, mark ready and auto merge", text])
+                self.assertEqual(self.reasons(), ["more was asked of it after it finished"])
+        # A typed turn recorded before its text was kept is unknown, so it holds.
+        self.worker.pop("typed_prompts")
+        self.assertEqual(self.reasons(), ["more was asked of it after it finished"])
+
+    def test_closeout_a_request_relayed_after_the_pr_merged_holds_it_even_after_it_settles_again(self):
+        merged = datetime.fromtimestamp(NOW - 50, timezone.utc).isoformat().replace("+00:00", "Z")
+        self.ops.pr_view.data["mergedAt"] = merged
+        for text, expected in (("fix the heading", ["more was asked of it after it finished"]),
+                               ("ok, auto merge", [])):
+            with self.subTest(text=text):
+                # Relayed after the merge, before the worker settled again at NOW.
+                self.doc["actions"] = {"a": {"kind": "relay", "worker_id": "repo#7", "created_at": NOW - 10,
+                                             "text": text}}
+                self.assertEqual(self.reasons(), expected)
+        # A relay before the PR merged was part of the work the PR delivered.
+        self.doc["actions"]["a"].update(created_at=NOW - 60, text="fix the heading")
+        self.assertEqual(self.reasons(), [])
+
+    def test_closeout_ended_worker_without_a_recorded_pr_uses_its_branchs_latest_pr(self):
+        self.worker.update(state="ended_without_proof", pr=None, branch="issue-7")
+        self.ops.prs = success([pr(number=41, state="CLOSED", age=300), pr(number=42, state="MERGED")])
+        self.assertEqual(self.reasons(), [])
+        self.assertEqual(self.ops.calls[1][1][:3], ("pr", "view", "42"))
+        self.ops.prs = success([])
+        self.assertIsNone(self.reasons())
+        self.ops.prs = failure("HTTP 503")
+        self.assertEqual(self.reasons(), ["could not check: HTTP 503"])
+
+    def test_closeout_lookup_failures_and_unreadable_data_leave_it_open(self):
+        original = copy.deepcopy(self.ops.pr_view)
+        for target, reply, reason in (
+                ("pr_view", failure("HTTP 503"), "HTTP 503"),
+                ("pr_view", TimeoutError("slow"), "slow"),
+                ("pr_view", success({"state": "unknown"}), "invalid PR data")):
+            with self.subTest(target=target, reply=reply):
+                self.ops.pr_view = copy.deepcopy(original)
+                setattr(self.ops, target, reply)
+                self.assertEqual(self.reasons(), [f"could not check: {reason}"])
+
+    def test_closeout_collects_every_signal_once(self):
+        tree = tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir()))
+        self.addCleanup(tree.cleanup)
+        self.worker["worktree_path"] = tree.name
+        self.ops.pr_view.data["headRefOid"] = "abc123"
+        def dirty_unpushed(*args, **kwargs):
+            if args == ("status", "--porcelain"):
+                return adapters.CommandResult(True, 0, " M dirty.py\n", "")
+            if args == ("rev-parse", "HEAD"):
+                return adapters.CommandResult(True, 0, "def456\n", "")
+            return adapters.CommandResult(True, 0, "2\n", "")
+        self.ops.git = dirty_unpushed
+        self.worker.update(typed_turn={"at": NOW + 1})
+        self.doc["actions"] = {"a": {"kind": "relay", "worker_id": "repo#7", "created_at": NOW + 1}}
+        self.assertEqual(self.reasons(), ["worktree has uncommitted changes",
+                                         "worktree has unpushed commits",
+                                         "more was asked of it after it finished"])
 
 
 if __name__ == "__main__":

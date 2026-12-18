@@ -4,6 +4,7 @@ import copy
 import json
 import re
 import sys
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -100,6 +101,25 @@ class TranscriptTests(unittest.TestCase):
             stall_after_seconds=stall_after_seconds,
         )
 
+    def test_message_recipients_reads_delivered_main_thread_sendmessage_calls(self):
+        def call(tool_id, name, tool_input, sidechain=False):
+            return {"type": "assistant", "isSidechain": sidechain, "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": tool_id, "name": name, "input": tool_input}]}}
+
+        def result(tool_id, error=False, sidechain=False):
+            return {"type": "user", "isSidechain": sidechain, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tool_id, "is_error": error, "content": "ok"}]}}
+
+        records = [call("a", "SendMessage", {"to": "c7-intake [4db6a5]", "message": "hi"}), result("a"),
+                   call("b", "SendMessage", {"to": "sub-agent", "message": "x"}, sidechain=True),
+                   result("b", sidechain=True),
+                   call("c", "Read", {"to": "not-a-message"}), result("c"),
+                   call("d", "SendMessage", {"message": "no to"}), result("d"),
+                   call("e", "SendMessage", {"to": "refused [000000]", "message": "x"}), result("e", error=True),
+                   call("f", "SendMessage", {"to": "no-result-yet [000000]", "message": "x"})]
+        self.assertEqual(transcript.message_recipients(records), ["c7-intake [4db6a5]"])
+        self.assertEqual(transcript.message_recipients(self.probe), [])
+
     def test_every_state_has_a_fixture_counterexample(self):
         pending = self.probe[:self.long_tool_index + 1]
         result = self.probe[:self.long_result_index + 1]
@@ -144,7 +164,7 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(self.assess(noise).state, "unknown")
 
     def test_idle_compaction_does_not_reopen_an_ended_turn(self):
-        # Live 2026-10-15 (Claude Code 2.1.300): "Compacted while idle" wrote these
+        # Live 2026-10-15 (example-repo #2394, Claude Code 2.1.300): "Compacted while idle" wrote these
         # two records after end_turn, and the summary read as an unanswered prompt, then stalled.
         finished = self.probe[:self.final_index + 1]
         boundary = {"type": "system", "subtype": "compact_boundary", "isSidechain": False,
@@ -575,9 +595,9 @@ class TranscriptTests(unittest.TestCase):
 
     def test_discovery_finds_exact_filename_regardless_of_folder_encoding(self):
         session_id = self.agents["after-prompt-done"]["agent_session"]["value"]
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as temporary:
             root = Path(temporary)
-            folder = root / "c--users-user-codeprojects-NORM_worker.v2"
+            folder = root / "c--users-example-user-codeprojects-NORM_worker.v2"
             folder.mkdir()
             expected = folder / f"{session_id}.jsonl"
             expected.write_bytes((FIXTURES / "session-probe-full.jsonl").read_bytes())
@@ -587,7 +607,7 @@ class TranscriptTests(unittest.TestCase):
 
     def test_discovery_ignores_subagent_files_and_root_level_files(self):
         session_id = self.agents["after-prompt-done"]["agent_session"]["value"]
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as temporary:
             root = Path(temporary)
             subagents = root / "project" / session_id / "subagents"
             subagents.mkdir(parents=True)
@@ -601,7 +621,7 @@ class TranscriptTests(unittest.TestCase):
 
     def test_discovery_handles_missing_session_or_projects_root(self):
         session_id = self.agents["idle"].get("agent_session", {}).get("value")
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as temporary:
             root = Path(temporary)
             self.assertIsNone(transcript.find_transcript(session_id, root))
             self.assertIsNone(transcript.find_transcript("", root))
@@ -612,7 +632,7 @@ class TranscriptTests(unittest.TestCase):
         first = raw_lines[self.command_index]
         second = raw_lines[self.long_tool_index]
         split_at = len(second) // 2
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as temporary:
             path = Path(temporary) / "transcript.jsonl"
             path.write_bytes(first + second[:split_at])
             records, offset = transcript.read_records(path)
@@ -629,7 +649,7 @@ class TranscriptTests(unittest.TestCase):
     def test_read_records_offsets_are_bytes_including_crlf_and_split_utf8(self):
         raw = (FIXTURES / "api-error-429-sequence.jsonl").read_bytes().splitlines()[0]
         split_at = raw.index("\u00b7".encode("utf-8")) + 1
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as temporary:
             path = Path(temporary) / "transcript.jsonl"
             path.write_bytes(raw[:split_at])
             self.assertEqual(transcript.read_records(path), ([], 0))
@@ -645,7 +665,7 @@ class TranscriptTests(unittest.TestCase):
         malformed = raw_lines[0][:20] + b"\n"
         non_object = json.dumps(self.quota[0]["message"]["content"]).encode("utf-8") + b"\n"
         data = malformed + non_object + raw_lines[-1]
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as temporary:
             path = Path(temporary) / "transcript.jsonl"
             path.write_bytes(data)
             with self.assertLogs("transcript", level="WARNING") as logs:
@@ -659,6 +679,48 @@ class TranscriptTests(unittest.TestCase):
             with self.assertLogs("transcript", level="WARNING"):
                 records, _ = transcript.read_records(path)
             self.assertEqual(self.assess(records).state, "unknown")
+
+    def test_bookkeeping_replay_of_an_answered_form_does_not_reopen_it(self):
+        fixture = FIXTURES / "blob-replay-answered-form.jsonl"
+        # The fixture carries the replay: read without the type filter, the answered form looks open.
+        self.assertEqual(transcript.open_form_questions(load_records(fixture.name))[0]["header"], "Card labels")
+        records, _ = transcript.read_records(fixture)
+        self.assertEqual(transcript.open_form_questions(records), [])
+        self.assertEqual({record["type"] for record in records}, {"user", "assistant"})
+        self.assertEqual(transcript.dismissed_form_questions(records), [])
+        self.assertNotEqual(self.assess(records).state, "question")
+
+    def test_loader_keeps_only_conversation_types_and_drops_an_unknown_one(self):
+        raw = load_records("blob-replay-answered-form.jsonl")
+        form = next(record for record in raw if record["type"] == "assistant" and any(
+            block.get("name") == "AskUserQuestion" for block in content_blocks(record)))
+        answer = next(record for record in raw if record["type"] == "user" and "toolUseResult" in record
+                      and isinstance(record["toolUseResult"], dict))
+        kept = [{"type": "permission-mode", "permissionMode": "auto"}, form, answer,
+                {"type": "system", "subtype": "local_command"},
+                {"type": "attachment", "attachment": {"type": "queued_command"}}]
+        unknown = dict(form, type="zzz-unlisted")  # a type no reader knows, carrying the answered form
+        self.assertTrue(transcript.open_form_questions([answer, unknown]))  # the copy would reopen it
+        with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as temporary:
+            path = Path(temporary) / "transcript.jsonl"
+            lines = kept[:3] + [unknown] + kept[3:]
+            path.write_text("".join(json.dumps(record) + "\n" for record in lines), encoding="utf-8")
+            records, offset = transcript.read_records(path)
+            self.assertEqual(offset, path.stat().st_size)
+        self.assertEqual(records, kept)
+        self.assertEqual(transcript.open_form_questions(records), [])
+
+    def test_bookkeeping_copy_of_a_prompt_never_confirms_a_relay(self):
+        fixture = FIXTURES / "blob-replay-answered-form.jsonl"
+        blob = next(record for record in load_records(fixture.name) if record["type"] == "api-request-blob")
+        prompt_copy = dict(blob, message={"role": "user", "content": [{"type": "text", "text": "Go ahead"}]})
+        with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as temporary:
+            path = Path(temporary) / "transcript.jsonl"
+            path.write_bytes(fixture.read_bytes() + json.dumps(prompt_copy).encode("utf-8") + b"\n")
+            records, _ = transcript.read_records(path)
+        action = {"transcript_position": 0, "text": "Go ahead", "transport": "prompt"}
+        self.assertFalse(actions._confirmed(action, records))
+        self.assertFalse(transcript.delivered(records, after_index=-1, marker="Go ahead"))
 
     def test_permission_mode_uses_separate_records_and_respects_position(self):
         self.assertEqual(transcript.permission_mode(self.probe), "auto")

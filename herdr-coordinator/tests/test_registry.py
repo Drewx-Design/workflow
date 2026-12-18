@@ -4,12 +4,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 for key in ("HERDR_WORKSPACE_ID", "HERDR_TAB_ID", "HERDR_PANE_ID"):
     __import__("os").environ.pop(key, None)  # a suite run inside herdr must not resolve a real lane
 
+import gzip
 import json
 import io
 import os
 import subprocess
 import tempfile
 import threading
+import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -17,7 +20,8 @@ import registry
 
 
 SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
-WRITER = '''import json
+WRITER = '''import gzip
+import json
 import sys
 import time
 sys.path.insert(0, sys.argv[1])
@@ -41,7 +45,10 @@ print(json.dumps(sequences))
 
 class RegistryTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        if sys.platform != "win32":
+            # Watcher sleep mocks must not interrupt the real ps subprocess's wait loop.
+            self.enterContext(mock.patch.object(subprocess, "time", SimpleNamespace(sleep=time.sleep)))
+        temp = tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir()))
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name) / "state"
         environment = dict(os.environ, HERDR_COORD_HOME=str(self.home))
@@ -75,6 +82,187 @@ class RegistryTests(unittest.TestCase):
                     process.kill()
                 process.communicate()
 
+    def test_lane_event_backlog_matches_per_lane_reads_and_skips_a_torn_tail(self):
+        registry.append_event("issue_refused", {}, caller_lane="seo")
+        registry.append_event("watcher_slow", {})
+        registry.append_event("issue_refused", {}, caller_lane="main")
+        registry.append_event("issue_refused", {}, caller_lane="seo")
+        acks = {"main": 0, "seo": 1, "idle": 4}
+        with (self.home / "events.jsonl").open("ab") as handle:
+            handle.write('{"seq": 5, "kind": "issue_refused", "note": "caf'.encode() + "é".encode()[:1])  # torn mid-character
+        backlog, newest = registry.lane_event_backlog(acks)
+        self.assertEqual(newest, 4)
+        for lane, ack in acks.items():
+            self.assertEqual(backlog[lane][0], len([e for e in self._complete_events() if e["seq"] > ack
+                                                    and (registry.event_lanes(e) is None
+                                                         or lane in registry.event_lanes(e))]), lane)
+        self.assertEqual(backlog["seo"][1], [4])
+        self.assertEqual(backlog["main"][1], [3])
+        self.assertEqual(backlog["idle"], (0, []))
+
+    def test_archive_moves_only_events_nobody_still_needs_and_keeps_them_findable(self):
+        registry.create_lane("seo")
+        registry.append_event("issue_refused", {}, caller_lane="main")  # 1: main has acknowledged it
+        registry.append_event("watcher_slow", {})                         # 2: repository-wide bookkeeping
+        registry.append_event("issue_refused", {}, caller_lane="seo")    # 3: seo has not acknowledged it
+        registry.append_event("watcher_lost", {})                         # 4: wakes seo, which has not acknowledged it
+        registry.append_event("watcher_slow", {})                         # 5: the watcher has not seen it
+        registry.update(lambda doc: (doc["lanes"]["main"].update(ack_seq=5), doc.update(notification_seq=4)))
+        now = time.time()
+        time.sleep(0.01)
+        registry.append_event("issue_refused", {}, caller_lane="main")   # 6: newer than the window
+        self.assertEqual(registry.archive_events(now=now, keep_seconds=0)["archived"], 0)  # under the size floor
+        with mock.patch.dict(os.environ, {"HERDR_COORD_BASE": str(self.home)}):  # the legacy root keeps its log
+            self.assertEqual(registry.archive_events(now=now, min_bytes=0, keep_seconds=0)["archived"], 0)
+        receipt = registry.archive_events(now=now, min_bytes=0, keep_seconds=0)
+        self.assertEqual((receipt["archived"], receipt["kept"]), (2, 4))
+        live = [json.loads(line)["seq"] for line in (self.home / "events.jsonl").read_bytes().splitlines()]
+        self.assertEqual(live, [3, 4, 5, 6])
+        archived = [json.loads(line)["seq"] for line in Path(receipt["archive"]).read_bytes().splitlines()]
+        self.assertEqual(archived, [1, 2])
+        self.assertEqual(list((self.home / "events-archive").glob("*.tmp")), [])
+        self.assertEqual([e["seq"] for e in registry.read_events(0, lane="seo")], [3, 4, 5])
+        self.assertEqual([e["seq"] for e in registry.lane_pending_work(registry.load(), "seo")[2]], [3])
+        self.assertEqual(registry.archived_event(1, "main")["seq"], 1)
+        self.assertIsNone(registry.archived_event(1, "seo"))
+        registry.ack(2, lane="seo")  # an archived event the lane could see still acknowledges
+        for missing in (1, 99):
+            with self.assertRaises(ValueError):
+                registry.ack(missing, lane="seo")
+        self.assertEqual(registry.append_event("watcher_slow", {}), 7)
+        # Only the newest event left: it stays, so recovery still reads the last sequence.
+        registry.update(lambda doc: (doc["lanes"]["seo"].update(ack_seq=7), doc["lanes"]["main"].update(ack_seq=7),
+                                     doc.update(notification_seq=7)))
+        second = registry.archive_events(now=time.time() + 60, min_bytes=0, keep_seconds=0)
+        self.assertNotEqual(second["archive"], receipt["archive"])  # each run writes its own segment
+        self.assertEqual([json.loads(line)["seq"] for line in (self.home / "events.jsonl").read_bytes().splitlines()], [7])
+        self.assertEqual(registry.archived_event(4, "seo")["seq"], 4)
+        self.assertEqual(registry.append_event("watcher_slow", {}), 8)
+
+    def test_archive_publishes_its_segment_before_trimming_the_log_and_leaves_no_temp_files(self):
+        registry.append_event("watcher_slow", {})
+        registry.append_event("watcher_slow", {})
+        registry.update(lambda doc: (doc["lanes"]["main"].update(ack_seq=2), doc.update(notification_seq=2)))
+        order = []
+        real_replace, real_mkstemp = registry.replace_with_retry, tempfile.mkstemp
+        with mock.patch.object(registry, "replace_with_retry",
+                               side_effect=lambda temp, dest: (order.append(Path(dest).name), real_replace(temp, dest))), \
+                mock.patch.object(registry, "_fsync_directory",
+                                  side_effect=lambda directory: order.append("sync " + Path(directory).name)):
+            self.assertEqual(registry.archive_events(min_bytes=0, keep_seconds=-60)["archived"], 1)
+        # A crash at any point leaves the moved event in the live log, the archive, or both.
+        self.assertLess(order.index("sync events-archive"), order.index("events.jsonl"))
+        self.assertTrue(order[0].startswith("events-") and order[0].endswith(".jsonl") and order[0] != "events.jsonl")
+
+        def refuse_segment(**kwargs):
+            if kwargs.get("prefix") == "segment-":
+                raise PermissionError("segment refused")
+            return real_mkstemp(**kwargs)
+        with mock.patch.object(registry.tempfile, "mkstemp", side_effect=refuse_segment), \
+                self.assertRaises(PermissionError):
+            registry.archive_events(min_bytes=0, keep_seconds=-60)
+        self.assertEqual(sorted(path.name for path in self.home.rglob("*.tmp")), [])
+
+    def test_archive_events_gzip_and_min_events(self):
+        registry.create_lane("main")
+        registry.append_event("watcher_slow", {})   # 1
+        registry.append_event("watcher_slow", {})   # 2
+        registry.append_event("watcher_slow", {})   # 3 (newest: always kept)
+        registry.update(lambda doc: (doc["lanes"]["main"].update(ack_seq=3), doc.update(notification_seq=3)))
+        now = time.time() + 60
+        # Under min_events=5, nothing is archived and no temp files linger.
+        skipped = registry.archive_events(now=now, min_bytes=0, keep_seconds=0, compress=True, min_events=5)
+        self.assertEqual(skipped["archived"], 0)
+        self.assertEqual(sorted(path.name for path in self.home.rglob("*.tmp")), [])
+        # With min_events=2 and compress=True, writes a .jsonl.gz segment readable by archived_event().
+        receipt = registry.archive_events(now=now, min_bytes=0, keep_seconds=0, compress=True, min_events=2)
+        self.assertEqual((receipt["archived"], receipt["kept"]), (2, 1))
+        self.assertTrue(receipt["archive"].endswith(".jsonl.gz"))
+        with gzip.open(receipt["archive"], "rb") as handle:
+            archived_seqs = [json.loads(line)["seq"] for line in handle]
+        self.assertEqual(archived_seqs, [1, 2])
+        self.assertEqual(registry.archived_event(1, "main")["seq"], 1)
+        self.assertEqual(registry.archived_event(2, "main")["seq"], 2)
+
+    def test_archive_registry_prunes_old_cleaned_workers_and_stale_actions_safely(self):
+        now = time.time()
+        old_ts = now - 10 * 24 * 60 * 60
+        recent_ts = now - 2 * 24 * 60 * 60
+
+        def seed(doc):
+            doc["workers"]["w-live"] = {
+                "worker_id": "w-live", "state": "running", "last_change": old_ts,
+                "pending_action_id": "a-live-ref",
+            }
+            doc["workers"]["w-clean-old"] = {
+                "worker_id": "w-clean-old", "state": "cleaned", "last_change": old_ts,
+            }
+            doc["workers"]["w-clean-recent"] = {
+                "worker_id": "w-clean-recent", "state": "cleaned", "last_change": recent_ts,
+            }
+            doc["workers"]["w-clean-dq"] = {
+                "worker_id": "w-clean-dq", "state": "cleaned", "last_change": old_ts,
+            }
+            doc["decision_queue"] = [{"id": "dq1", "worker_id": "w-clean-dq"}]
+            doc["actions"]["a-live-ref"] = {
+                "id": "a-live-ref", "worker_id": "w-live", "status": "delivered", "created_at": old_ts,
+            }
+            doc["actions"]["a-live-unknown"] = {
+                "id": "a-live-unknown", "worker_id": "w-live", "status": "delivery_unknown", "created_at": old_ts,
+            }
+            doc["actions"]["a-live-old-done"] = {
+                "id": "a-live-old-done", "worker_id": "w-live", "status": "delivered", "created_at": old_ts,
+            }
+            doc["actions"]["a-old-cleaned"] = {
+                "id": "a-old-cleaned", "worker_id": "w-clean-old", "status": "delivered", "created_at": old_ts,
+            }
+            doc["actions"]["a-orphan"] = {
+                "id": "a-orphan", "worker_id": "w-gone", "status": "delivered", "created_at": recent_ts,
+            }
+
+        registry.update(seed)
+        # Never archives the legacy shared root.
+        with mock.patch.dict(os.environ, {"HERDR_COORD_BASE": str(self.home)}):
+            self.assertEqual(registry.archive_registry(now=now, min_bytes=0, keep_recent_cleaned=0)["archived_workers"], 0)
+        # Under the size floor, no-ops.
+        self.assertEqual(registry.archive_registry(now=now, min_bytes=10 << 20)["archived_workers"], 0)
+
+        order = []
+        real_replace = registry.replace_with_retry
+        with mock.patch.object(registry, "replace_with_retry",
+                               side_effect=lambda temp, dest: (order.append(Path(dest).name), real_replace(temp, dest))), \
+                mock.patch.object(registry, "_fsync_directory",
+                                  side_effect=lambda directory: order.append("sync " + Path(directory).name)):
+            receipt = registry.archive_registry(now=now, min_bytes=0, keep_seconds=7 * 24 * 60 * 60,
+                                                keep_recent_cleaned=1)
+
+        self.assertEqual((receipt["archived_workers"], receipt["archived_actions"]), (1, 3))
+        self.assertLess(order.index("sync registry-archive"), order.index("registry.json"))
+        doc = registry.load()
+        # Live worker, recent cleaned worker (protected by keep_recent_cleaned=1 & age), and decision_queue ref stay.
+        self.assertEqual(sorted(doc["workers"]), ["w-clean-dq", "w-clean-recent", "w-live"])
+        # Referenced action and delivery_unknown action on live worker stay; stale/orphan/archived-worker actions move.
+        self.assertEqual(sorted(doc["actions"]), ["a-live-ref", "a-live-unknown"])
+        with gzip.open(receipt["archive"], "rb") as handle:
+            archived = json.loads(handle.read().decode("utf-8"))
+        self.assertEqual(sorted(archived["workers"]), ["w-clean-old"])
+        self.assertEqual(sorted(archived["actions"]), ["a-live-old-done", "a-old-cleaned", "a-orphan"])
+        self.assertEqual(sorted(path.name for path in self.home.rglob("*.tmp")), [])
+
+    def test_routine_worker_state_events_leave_out_the_prompt_and_relay_copies(self):
+        worker = {"worker_id": "w", "typed_prompts": ["long"], "relay_request": {"text": "long"}}
+        registry.append_event("worker_state", {**worker, "state": "running"})
+        registry.append_event("worker_state", {**worker, "state": "question"})
+        running, question = registry.read_events(0, lane=None)
+        self.assertNotIn("typed_prompts", running["payload"])
+        self.assertNotIn("relay_request", running["payload"])
+        self.assertEqual(running["payload"]["worker_id"], "w")
+        self.assertEqual(question["payload"]["typed_prompts"], ["long"])
+
+    def _complete_events(self):
+        lines = (self.home / "events.jsonl").read_bytes().splitlines()
+        return [__import__("json").loads(line) for line in lines if line.endswith(b"}")]
+
     def test_missing_registry_returns_a_fresh_document(self):
         expected = {
             "version": 3, "workers": {}, "queue": [], "holds": {},
@@ -92,6 +280,8 @@ class RegistryTests(unittest.TestCase):
 
     def test_default_home_is_under_localappdata(self):
         del os.environ["HERDR_COORD_HOME"]
+        if sys.platform != "win32":
+            self.enterContext(mock.patch.object(registry.oscompat, "default_state_base", return_value=self.home.parent))
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.home.parent)}):
             registry.save(registry.load())
             self.assertTrue((self.home.parent / "herdr-coordinator" / "registry.json").is_file())
@@ -127,10 +317,37 @@ class RegistryTests(unittest.TestCase):
                 with self.subTest(kind=kind, state=state):
                     self.assertIs(registry.event_actionable({
                         "kind": kind, "payload": {"state": state, "final_message": "text", "overdue": True}}), False)
-            for final_message, expected in ((None, False), ("", False), ("A or B?", True)):
+            for final_message, expected in (
+                    (None, False), ("", False), ("A or B?", True),
+                    # Status notes from example-repo #2099's background waits (2026-11-22).
+                    ("All five reviewers and the Codex cross-model pass are running. I'll collect "
+                     "their results, then run the merge, validation, and report steps.", False),
+                    ("The review's report step is running. The P1 is a one-shot callback such as "
+                     "`Promise.resolve().then(() => step?.run(...))` that adds a step.", False),
+                    ("Tests pass.\n```ts\nconst x = a?.b;\n```\nWaiting on the build.", False),
+                    ("Uses ``a?.b`` now.", False), ("Patched:\n```js\na?.b", False),
+                    ("An unmatched ` backtick, then a real question?", True),
+                    # Only a line-start ``` opens a fence; an inline one hides nothing after it.
+                    ("The tool printed ``` unexpectedly. Should I retry?", True),
+                    ("Fixed.\n  ```\n  a?.b\n  ```\nShould I push?", True),
+                    ("Fixed.\n  ```\n  a?.b\n  ```\nPushing now.", False),
+                    (["A?"], False), ({"text": "A?"}, False),
+                    ("The build is still running. Should I open the PR as draft now, or wait?", True)):
                 with self.subTest(kind=kind, final_message=final_message):
                     payload = {"state": "waiting_background", "final_message": final_message}
                     self.assertIs(registry.event_actionable({"kind": kind, "payload": payload}), expected)
+            # A turn that ended by messaging its coordinator already woke it, unless it asks.
+            for replied, final_message, expected in (
+                    (None, "Report.", True), (False, "Report.", True), (True, "Report.", False),
+                    (True, "Sent. Should I wait?", True), (True, "Run `a?.b` next.", False)):
+                with self.subTest(kind=kind, replied=replied, final_message=final_message):
+                    payload = {"state": "ended_without_proof", "replied_to_coordinator": replied,
+                               "final_message": final_message}
+                    self.assertIs(registry.event_actionable({"kind": kind, "payload": payload}), expected)
+            # A handoff wakes even when the worker also messaged its coordinator (C4, 12-13).
+            payload = {"state": "ended_without_proof", "replied_to_coordinator": True,
+                       "final_message": "Report.", "handoff_note": "/tmp/note.md"}
+            self.assertIs(registry.event_actionable({"kind": kind, "payload": payload}), True)
             for overdue, expected in ((None, False), (False, False), (True, True)):
                 with self.subTest(kind=kind, overdue=overdue):
                     payload = {"state": "awaiting_checks", "overdue": overdue}
@@ -148,6 +365,7 @@ class RegistryTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.assertIs(registry.event_actionable({"kind": kind, "payload": {}}), True)
         for kind in ("worker_starting", "worker_phase", "session_discovered", "entry_action_recorded",
+                     "action_recorded", "issue_queued", "entry_resent",
                      "action_delivered", "session_changed", "watcher_slow", "holds_cleared",
                      "issue_refused", "worker_cleaned", "future_kind"):
             with self.subTest(kind=kind):
@@ -313,8 +531,8 @@ class RegistryTests(unittest.TestCase):
                          "unattended_since": None, "last_alert_at": None, "bound_before": True},
             },
             "workspace_bindings": {
-                "w1": {"lane": "main", "label": "boon-town", "explicit": False},
-                "w2": {"lane": "seo", "label": "boon-town seo", "explicit": True},
+                "w1": {"lane": "main", "label": "example-repo", "explicit": False},
+                "w2": {"lane": "seo", "label": "example-repo seo", "explicit": True},
             },
         }
         registry.save(doc)
@@ -651,6 +869,7 @@ registry.save(doc)
         with self.assertRaises(FileNotFoundError):
             registry._open_shared(self.home / "transaction.json")
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows shared file handle ownership")
     def test_shared_open_closes_its_handle_when_no_descriptor_takes_it(self):
         registry.append_event("first", {})
         closed = []

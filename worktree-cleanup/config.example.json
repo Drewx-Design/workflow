@@ -1,0 +1,13 @@
+{
+  "_notes": [
+    "On Windows: add existing roots such as C:/tmp; %LOCALAPPDATA% expansion is supported.",
+    "On the Mac: avoid adding /tmp (macOS's midnight cleaner reaps files inside temp .git dirs)."
+  ],
+  "roots": ["~/CodeProjects", "~/.herdr/worktrees"],
+  "protected": ["~/CodeProjects/example-repo/.worktrees/.worktree-cleanup-runner"],
+  "idleDays": 14,
+  "abandonDays": 14,
+  "transcriptHours": 72,
+  "doneQuietHours": 2,
+  "jobLogMinutes": 60
+}

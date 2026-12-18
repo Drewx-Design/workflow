@@ -37,7 +37,8 @@ class WorkerOps(FakeOps):
 
     def herdr(self, *args, **kwargs):
         assert args[:2] != ("worktree", "remove")
-        if args[:2] == ("workspace", "close"):
+        # With no workspace of its own to close, cleanup closes the worker's pane.
+        if args[:2] in {("workspace", "close"), ("pane", "close")}:
             self.calls.append(("herdr", args, kwargs))
             self.session_ended = True
             return success()

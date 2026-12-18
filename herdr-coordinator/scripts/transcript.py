@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 NO_CLOSING_RECORD = "no closing record"
-INTERRUPTED = "The user interrupted the turn; the worker waits for input"
+INTERRUPTED = "Drew interrupted the turn; the worker waits for input"
 BACKGROUND_WAIT_TIMEOUT_SECONDS = 60 * 60
 # A worker usually takes up a background notice within seconds; one left this long was not taken up.
 NOTICE_GRACE_SECONDS = 60
@@ -24,6 +24,8 @@ class Classification:
     # For waiting_background: the turn's last assistant text and the record that ended the turn.
     final_text: str | None = None
     turn_id: str | None = None
+    # For waiting_background: the turn closed with an assistant end_turn (not Esc or a cut-off).
+    closed: bool = False
 
 
 def find_transcript(session_id: str | None, projects_root: str | Path) -> Path | None:
@@ -42,11 +44,50 @@ def find_transcript(session_id: str | None, projects_root: str | Path) -> Path |
     return None
 
 
-def read_records(path: str | Path, offset: int = 0) -> tuple[list[dict], int]:
-    """Read complete lines from a byte offset; log the count of malformed lines.
+# The record types the readers interpret. Claude Code also writes bookkeeping records beside the
+# conversation (2.1.332: api-request-blob, api-request, data-flow-records and a dozen more), and an
+# api-request-blob repeats an earlier message, tool_use and tool_result blocks and prompts included,
+# after that message's answer (C15 worker, 2026-12-03: an answered form read as open). A type not
+# listed here is never conversation, so a new bookkeeping type cannot replay one either.
+CONVERSATION_TYPES = frozenset({"user", "assistant", "attachment", "system", "permission-mode"})
 
-    The returned offset includes skipped lines, but excludes an unfinished final
-    line. Callers can append the returned records and resume at that offset.
+
+def continued_session(path: str | Path) -> str | None:
+    """Return the session a transcript hands off to, when it closes with a continued-in record.
+
+    Claude Code 2.1.337 backgrounds a running session into a new one and ends the old transcript
+    with {"type": "continued-in", "continuedInSessionId": ...}, while herdr keeps reporting the old
+    id (C9 worker, 2026-12-07: read as in_tool for hours from the old file's unanswered tool call).
+    A conversation record after the handoff means the old session was resumed, so it stays.
+    """
+    try:
+        with Path(path).open("rb") as handle:
+            handle.seek(0, 2)
+            handle.seek(max(0, handle.tell() - 65536))
+            tail = handle.read()
+    except OSError:
+        return None
+    for line in reversed(tail.splitlines()):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        if record.get("type") == "continued-in":
+            value = record.get("continuedInSessionId")
+            return value if isinstance(value, str) and value else None
+        if record.get("type") in CONVERSATION_TYPES:
+            return None
+    return None
+
+
+def read_records(path: str | Path, offset: int = 0) -> tuple[list[dict], int]:
+    """Read complete conversation records from a byte offset; log the count of malformed lines.
+
+    Records of a type outside CONVERSATION_TYPES are consumed but not returned. The returned offset
+    includes skipped lines, but excludes an unfinished final line. Callers can append the returned
+    records and resume at that offset.
     """
     records = []
     malformed = 0
@@ -65,7 +106,8 @@ def read_records(path: str | Path, offset: int = 0) -> tuple[list[dict], int]:
                 malformed += 1
                 continue
             if isinstance(record, dict):
-                records.append(record)
+                if record.get("type") in CONVERSATION_TYPES:
+                    records.append(record)
             else:
                 malformed += 1
     if malformed:
@@ -73,6 +115,30 @@ def read_records(path: str | Path, offset: int = 0) -> tuple[list[dict], int]:
             "Skipped %d malformed transcript line(s) in %s", malformed, path
         )
     return records, offset
+
+
+def enqueued_prompts(path: str | Path, offset: int = 0) -> list[tuple[str, str]]:
+    """(timestamp, content) of each prompt Claude Code took into its input queue from a byte offset.
+
+    A prompt typed while the worker is mid-turn is written at once only as a queue-operation
+    enqueue; its queued_command attachment follows when the turn absorbs it, which an open
+    question form postpones (c9 website acquisition, 2026-12-04). read_records leaves these out.
+    """
+    found = []
+    with Path(path).open("rb") as handle:
+        handle.seek(offset)
+        for line in handle:
+            if b'"queue-operation"' not in line or not line.endswith(b"\n"):
+                continue
+            try:
+                record = json.loads(line)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                continue
+            if (isinstance(record, dict) and record.get("type") == "queue-operation"
+                    and record.get("operation") == "enqueue" and isinstance(record.get("content"), str)
+                    and isinstance(record.get("timestamp"), str)):
+                found.append((record["timestamp"], record["content"]))
+    return found
 
 
 def worker_start_offset(worker) -> int:
@@ -84,7 +150,7 @@ def worker_start_offset(worker) -> int:
 
 def _main_records(records):
     for index, record in enumerate(records):
-        # A compaction (even one while idle, seen live 2026-10-15) writes its summary as a user
+        # A compaction (even one while idle, example-repo #2394 2026-10-15) writes its summary as a user
         # record after the turn ended; it is nobody's prompt, so it never opens a turn.
         if (isinstance(record, dict) and record.get("isSidechain", False) is False
                 and record.get("isCompactSummary") is not True):
@@ -132,6 +198,26 @@ def _prompt_texts(message):
         block["text"] for block in _blocks(message)
         if block.get("type") == "text" and isinstance(block.get("text"), str)
     ]
+
+
+def message_recipients(records: list[dict]) -> list[str]:
+    """Who these main-thread records sent a cross-session message to (SendMessage's `to`).
+
+    Only a call whose result came back without an error counts: a refused or failed send reached
+    nobody.
+    """
+    calls = {}
+    delivered = []
+    for _, record in _main_records(records):
+        for block in _blocks(_message(record)):
+            if (_is_role(record, "assistant") and block.get("type") == "tool_use"
+                    and block.get("name") == "SendMessage" and isinstance(block.get("input"), dict)
+                    and isinstance(block["input"].get("to"), str)):
+                calls[block.get("id")] = block["input"]["to"]
+            elif (block.get("type") == "tool_result" and block.get("tool_use_id") in calls
+                  and block.get("is_error") is not True):
+                delivered.append(calls.pop(block["tool_use_id"]))
+    return delivered
 
 
 def open_background_tasks(records: list[dict]) -> set[str]:
@@ -334,7 +420,7 @@ def classify(
                         and block["id"]
                     )
         elif _is_interrupt(record):
-            # the user pressed Esc (norm-308, 2026-10-09): the turn is over and the pane waits for them.
+            # Drew pressed Esc (norm-308, 2026-10-09): the turn is over and the pane waits for him.
             latest = ("interrupt", record)
             quota_record = None
             pending_tools.clear()
@@ -410,7 +496,8 @@ def classify(
             index = next(i for i, r in enumerate(records) if r is record)
             return Classification("waiting_background", detail="turn ended with open background work",
                                   final_text=_final_text(records, latest_prompt),
-                                  turn_id=str(record.get("uuid") or f"#{index}"))
+                                  turn_id=str(record.get("uuid") or f"#{index}"),
+                                  closed=finished_detail == "assistant ended the latest prompt")
         return Classification("turn_finished", detail=finished_detail)
     if (
         kind in ("user", "tool_result")
