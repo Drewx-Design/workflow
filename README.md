@@ -17,7 +17,7 @@ Four tools handle those recurring tasks. They form a working loop, with human de
 | [Herdr coordinator](herdr-coordinator/) | Run parallel workers and bring the decisions that need me back to one place. | [Quickstart & source](herdr-coordinator/README.md) |
 | [Worktree cleanup](worktree-cleanup/) | Clear abandoned checkouts while preserving work I may still need. | [Quickstart & source](worktree-cleanup/README.md) |
 
-For the method behind these tools, read **[How I use Compound Engineering](compound-engineering/README.md)**: how I divide model responsibilities, review changes, keep product scope explicit, and improve the workflow from experience.
+For the method behind these tools, read **[How I use Compound Engineering](compound-engineering/README.md)**: how I divide model responsibilities, review changes, keep product scope explicit, and improve the workflow from experience. To set up the full end-to-end loop yourself with **Gemini 4 Neon + Claude Code** (from `/ce:brainstorm` through `/ce:retro`), follow **[the Neon + Claude Setup Guide](compound-engineering/SETUP.md)** and **[Starter Instructions](compound-engineering/starter-instructions.md)**.
 
 For the research that comes before a change, read [How I investigate product workflows](product-investigation/README.md): choose a bounded question, follow an action through its saved result, and leave evidence another session can use.
 

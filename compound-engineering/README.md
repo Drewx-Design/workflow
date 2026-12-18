@@ -1,10 +1,12 @@
 # How I use Compound Engineering
 
-[Back to the tools](../README.md).
+[Back to the tools](../README.md) · **[Setup Guide: Neon + Claude Code](SETUP.md)** · **[Starter Instructions](starter-instructions.md)**
 
 I use Compound Engineering to move from a product question to a reviewed change. My adaptations divide responsibilities between models, keep implementation within the agreed scope, and carry useful lessons into the next task. I define the product goals and make the decisions that need my judgment.
 
-The underlying method and plugin come from [Compound Engineering, maintained by Kieran Klaassen and Trevin Chow](https://every.to/guides/compound-engineering). This page describes my setup as reviewed on **December 17, 2026**. The tools elsewhere in this repository support that workflow; the [development notes](#development-notes) distinguish recent work from the published source snapshots. The full working configuration remains private, but the responsibility boundaries and examples here can be adapted separately.
+Want to install and run the full loop yourself with **Gemini 4 Neon + Claude Code** (from `/ce:brainstorm` through `/ce:plan`, `/ce:work`, `/ce:code-review`, `/ce:compound`, `/ce:commit-push-pr`, `/ce:handoff`, and `/ce:retro`)? Start with **[SETUP.md](SETUP.md)** and **[starter-instructions.md](starter-instructions.md)**.
+
+The underlying method and plugin come from [Compound Engineering, maintained by Kieran Klaassen and Trevin Chow](https://every.to/guides/compound-engineering). This page describes my own multi-model setup as reviewed on **December 18, 2026**. The [Herdr coordinator](../herdr-coordinator/README.md) and [Worktree cleanup](../worktree-cleanup/README.md) folders in this repository include their current cross-platform source and tests; intake and the sorter remain design notes.
 
 ## From question to working product
 
@@ -25,7 +27,7 @@ These are my configured roles, rather than a general ranking of models:
 | Consequential architecture and readiness checks | Codex Sol; Astra for the cases below | Is there a material implementation or release problem? |
 | Unresolved design and interaction choices | Claude Fable 5.2 | Which alternative best serves the user, and what evidence could reverse that choice? |
 | Premise and risk review | GLM-5.4 | Which assumption, failure case, or alternative has been missed? |
-| High-risk independent review (irreversible-set code, frozen plans beside GLM, debug escalations, weekly rule-contradiction sweep) | Gemini 4 Neon | Is there a cited defect, architectural blocker, missed root cause, or instruction contradiction? |
+| High-risk independent review & coordinator lanes (Herdr coordination via `agy`, final review of irreversible-set code, frozen plans beside GLM, debug escalations, weekly rule-contradiction sweep) | Gemini 4 Neon | Supervise lanes end-to-end; surface cited defects, architectural blockers, missed root causes, or instruction contradictions |
 
 I select Codex by tier. A helper resolves the newest listed model in that tier, and the job runner records the concrete requested ID for each dispatch. The helper caches the catalog for a day and reports when it falls back to an older catalog or a pinned model. Routine workers request Sol at `high`; senior plan and code judgments usually request Sol at `xhigh`.
 
@@ -85,7 +87,7 @@ Before implementation, I also use a [bounded product-investigation method](../pr
 
 ## Development notes
 
-These notes were reviewed on December 17 against my development repositories. Intake, the sorter, and cleanup are published here as design notes; the coordinator also has a dated source snapshot. The current configuration, scripts, and shared skills are maintained in a private repository. These pages summarize selected methods without exporting personal settings or project memory.
+These notes were reviewed on December 18 against my development repositories. [Herdr coordinator](../herdr-coordinator/README.md) and [Worktree cleanup](../worktree-cleanup/README.md) are published here with their current cross-platform source, tests, and setup guides; intake and the sorter are published as design notes. Personal settings and project memory remain private.
 
 **Sorter: explain selection, then follow the outcome.** New reporting has merged into the development repository. It explains why issues stayed out of the working set and follows considered work through eligibility, selection, confirmed board placement, and later outcomes. A replay can test whether removing a particular rule would have changed admission, while reporting the coverage of the evidence.
 
@@ -95,7 +97,7 @@ The newer reporting also distinguishes work ready to build from work needing inv
 
 **Cleanup: combine immediate merged removal with salvage-first sweep.** I replaced the earlier storage-manager workflow with a machine-wide worktree sweep, and on December 17 split cleanup into two paths after silent worktree accumulation exposed edge cases in relying on a nightly sweep alone. Clean merged worker worktrees are now removed immediately on closeout while keeping their branches; done-marked, abandoned, and 14-day-idle trees go through the scheduled sweep, which preserves eligible unfinished work on a local recovery branch and isolates corrupt entries from blocking sibling repositories. The [current approach](../worktree-cleanup/CURRENT.md) explains those decisions; the cleanup folder also describes the earlier implementation.
 
-**Coordinator: spend my attention on decisions.** The newer development version gives each lane a brief naming its outcomes and authority, supports non-Claude coordinators, rotates long-running workers at stage boundaries from handoff notes, and funnels PR stacking and default-branch merge requests through a single dispatch lane. The coordinator resolves routine questions within scope and surfaces decisions that need me in a read-only panel with a decision queue. The [overview](../herdr-coordinator/README.md) distinguishes this from the November 11 public code snapshot.
+**Coordinator: spend my attention on decisions.** The coordinator gives each lane a brief naming its outcomes and authority, supports non-Claude coordinators (including Gemini 4 Neon via `agy`), rotates long-running workers at stage boundaries from handoff notes, and funnels PR stacking and default-branch merge requests through a single dispatch lane. It resolves routine questions within scope and surfaces decisions that need me in a read-only panel with a decision queue. See [herdr-coordinator/README.md](../herdr-coordinator/README.md) and [SETUP.md](SETUP.md).
 
 ### Moving the workflow across operating systems
 
@@ -105,7 +107,7 @@ Several sessions can save notes while sync is running. The hook prepares the mer
 
 The worker runner, sweep, and guard hooks share implementations across the two systems; operating-system differences stay in the relevant adapters. Migration review caught Unix-only locking in two scope guards and preserved the existing Windows cancellation restriction against stopping unrelated processes. On December 5, I removed the private configuration repository's GitHub Actions workflow to avoid paying private runner rates for checks nothing gated; the same test suites continue to run locally before PRs on macOS and in Windows sessions.
 
-The December 3 review confirmed the Windows installation links directly, and merged records document the Mac cutover and subsequent use. This update is grounded in private configuration revision `a5ee88b` (December 17, 2026). The public coordinator source remains the November 11 snapshot.
+The December 3 review confirmed the Windows installation links directly, and merged records document the Mac cutover and subsequent use. This update is grounded in private configuration revision `184dfff` (December 18, 2026), with the current cross-platform coordinator and worktree-cleanup packages published directly in this repository.
 
 To adapt this setup, choose one home for each tool, separate automatic note sync from reviewed code changes, and test installation through the links the tools will actually use. Keep a way to restore the previous installation before switching machines.
 
@@ -116,4 +118,4 @@ To adapt this setup, choose one home for each tool, separate automatic note sync
 - [Herdr coordinator](../herdr-coordinator/) supervises workers and brings questions back to the operator.
 - [Worktree cleanup](../worktree-cleanup/) checks activity and recovery conditions before removing abandoned checkouts.
 
-I built this setup first on Windows and now also work on macOS. Borrow the responsibility boundaries, review rules, or learning practices that fit your work, and adapt the tools to your environment. The linked tool folders contain design notes and examples; the coordinator folder also contains its source and tests.
+I built this setup first on Windows and now also work on macOS. Borrow the responsibility boundaries, review rules, or learning practices that fit your work, or follow [SETUP.md](SETUP.md) to install the Neon + Claude Code loop directly with [herdr-coordinator](../herdr-coordinator/) and [worktree-cleanup](../worktree-cleanup/).
