@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Neon findings",
+  "description": "Report one checkable assertion per finding. Use an empty citations array for an uncited finding.",
+  "type": "object",
+  "required": ["role", "findings"],
+  "additionalProperties": false,
+  "properties": {
+    "role": {
+      "enum": ["reviewer", "premise", "contradictions", "debug"]
+    },
+    "findings": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/finding"}
+    }
+  },
+  "if": {"properties": {"role": {"const": "contradictions"}}},
+  "then": {
+    "properties": {
+      "findings": {
+        "items": {
+          "properties": {
+            "citations": {
+              "description": "When citing evidence for a contradiction, give one citation for each side.",
+              "anyOf": [
+                {"maxItems": 0},
+                {"minItems": 2, "maxItems": 2}
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "required": ["assertion", "citations"],
+      "additionalProperties": false,
+      "properties": {
+        "assertion": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "State one assertion. Put independent assertions in separate findings."
+        },
+        "citations": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/citation"}
+        }
+      }
+    },
+    "citation": {
+      "type": "object",
+      "required": ["path"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "Exact relative path in the packet manifest."
+        },
+        "lines": {
+          "type": "object",
+          "required": ["start", "end"],
+          "additionalProperties": false,
+          "description": "Inclusive 1-based line range. For a single line, use the same start and end.",
+          "properties": {
+            "start": {"type": "integer"},
+            "end": {"type": "integer"}
+          }
+        },
+        "quote": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "Quote the original content without line-number prefixes."
+        },
+        "rule_id": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "Exact rule identifier in the cited file, for example CM-12."
+        }
+      }
+    }
+  }
+}

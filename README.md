@@ -15,6 +15,7 @@ Four tools handle those recurring tasks. They form a working loop, with human de
 | [AI intake](ai-intake/) | Turn findings into issues without losing their evidence or blindly creating duplicates. | [A finding with conflicting matches](ai-intake/README.md#worked-example) |
 | [Sorter](sorter/) | Decide what belongs in the next working set against a concrete product milestone. | [The formula and the rules around it](sorter/METHOD.md) |
 | [Herdr coordinator](herdr-coordinator/) | Run parallel workers and bring the decisions that need me back to one place. | [Quickstart & source](herdr-coordinator/README.md) |
+| [Neon review skill](neon/) | Invoke Gemini 4 Neon non-interactively via `agy` for independent cross-family plan, diff, and debug reviews. | [Quickstart & source](neon/README.md) |
 | [Worktree cleanup](worktree-cleanup/) | Clear abandoned checkouts while preserving work I may still need. | [Quickstart & source](worktree-cleanup/README.md) |
 
 For the method behind these tools, read **[How I use Compound Engineering](compound-engineering/README.md)**: how I divide model responsibilities, review changes, keep product scope explicit, and improve the workflow from experience. To set up the full end-to-end loop yourself with **Gemini 4 Neon + Claude Code** (from `/ce:brainstorm` through `/ce:retro`), follow **[the Neon + Claude Setup Guide](compound-engineering/SETUP.md)** and **[Starter Instructions](compound-engineering/starter-instructions.md)**.
