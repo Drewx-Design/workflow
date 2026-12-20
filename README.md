@@ -6,7 +6,7 @@ I'm sharing the setup so you can borrow the parts that make sense for your own w
 
 These notes cover my personal AI coding workflow. I use agents to investigate and implement changes. That creates coordination work of its own: findings need to become actionable issues, the backlog needs an order, workers need supervision, and unfinished work needs preserving.
 
-Four tools handle those recurring tasks. They form a working loop, with human decisions between the stages:
+Six tools handle those recurring tasks. They form a working loop, with human decisions between the stages:
 
 **Findings → AI intake → issue backlog → sorter → coordinator → worktrees → cleanup**
 
@@ -29,7 +29,7 @@ For the research that comes before a change, read [How I investigate product wor
 
 ## How I divide the work
 
-Models assess evidence and propose actions. Code checks what those actions are allowed to change, records attempts, and checks the result. I keep product choices, milestone definitions, exceptional approvals, and merges with the operator. The individual READMEs explain those boundaries. The coordinator's README also links to its source and tests.
+Models assess evidence and propose actions. Code checks what those actions are allowed to change, records attempts, and checks the result. I keep product choices, milestone definitions, exceptional approvals, and merges with the operator. The individual READMEs explain those boundaries; the coordinator, worktree cleanup, Neon skill, and guard hooks folders each publish their source and tests.
 
 The sorter makes one of my tradeoffs explicit: **value gets more weight than ease, milestone blockers get special treatment, and a new score alone does not churn the current working set.** Its [method](sorter/METHOD.md) includes the arithmetic, model agreement rules, capacity limits, and a worked backlog.
 
@@ -37,9 +37,9 @@ The sorter makes one of my tradeoffs explicit: **value gets more weight than eas
 
 I use and refine this workflow across Windows and macOS. The sorter makes my prioritization rules explicit. Intake carries evidence and acceptance criteria into the backlog. The coordinator manages worker handoffs, and cleanup checks activity and recovery conditions before removing a checkout.
 
-The **Herdr coordinator** and **Worktree cleanup** folders are published with their current cross-platform (macOS and Windows) source, tests, and copy-and-use setup guides. Intake and the sorter are published as design notes; their full implementations are private. Intake also includes a [read-only excerpt of its automatic-action qualification rules](ai-intake/excerpt/README.md). A short [usage note](results/2026-10-27.md) records activity from the deployed tools.
+The **Herdr coordinator**, **Worktree cleanup**, **Neon review skill**, and **Claude Code guard hooks** folders are published with their current cross-platform (macOS and Windows) source, tests, and copy-and-use setup guides. Intake and the sorter are published as design notes; their full implementations are private. Intake also includes a [read-only excerpt of its automatic-action qualification rules](ai-intake/excerpt/README.md). A short [usage note](results/2026-10-27.md) records activity from the deployed tools.
 
-The [December 17 setup notes](compound-engineering/README.md) cover model roles, cost controls, and shared configuration across my two computers. A [five-task worker replay](results/2026-11-24-worker-selection.md) informed the November routine-model decision; a [blind reviewer comparison](results/2026-12-03-reviewer-trial.md) settled a December 6 decision to add Gemini 4 Neon for high-risk review and retire the trial machinery, while Kimi was retired on December 14. The [coordinator's development notes](herdr-coordinator/README.md#newer-development-workflow) cover issue selection, stage-boundary rotation, queued comments, and immediate merged worktree cleanup. The cleanup folder describes [worktree recovery and transcript backup](worktree-cleanup/CURRENT.md).
+The [December 20 setup notes](compound-engineering/README.md) cover model roles, cost controls, and shared configuration across my two computers. A [five-task worker replay](results/2026-11-24-worker-selection.md) informed the November routine-model decision; a [blind reviewer comparison](results/2026-12-03-reviewer-trial.md) settled a December 6 decision to add Gemini 4 Neon for high-risk review and retire the trial machinery, Kimi was retired on December 14, and GLM-5.4 was retired from standing review and premise seats on December 18. The [coordinator's development notes](herdr-coordinator/README.md#newer-development-workflow) cover issue selection, stage-boundary rotation, queued comments, and immediate merged worktree cleanup. The cleanup folder describes [worktree recovery and transcript backup](worktree-cleanup/CURRENT.md).
 
 The [Windows/macOS migration](compound-engineering/README.md#moving-the-workflow-across-operating-systems) has moved into use. Tools share one configuration repository, while changes to tools and automatic memory sync follow different paths. The setup notes record what was verified and which details still depend on the machine.
 

@@ -6,7 +6,7 @@ I use Compound Engineering to move from a product question to a reviewed change.
 
 Want to install and run the full loop yourself with **Gemini 4 Neon + Claude Code** (from `/ce:brainstorm` through `/ce:plan`, `/ce:work`, `/ce:code-review`, `/ce:compound`, `/ce:commit-push-pr`, `/ce:handoff`, and `/ce:retro`)? Start with **[SETUP.md](SETUP.md)** and **[starter-instructions.md](starter-instructions.md)**.
 
-The underlying method and plugin come from [Compound Engineering, maintained by Kieran Klaassen and Trevin Chow](https://every.to/guides/compound-engineering). This page describes my own multi-model setup as reviewed on **December 18, 2026**. The [Herdr coordinator](../herdr-coordinator/README.md) and [Worktree cleanup](../worktree-cleanup/README.md) folders in this repository include their current cross-platform source and tests; intake and the sorter remain design notes.
+The underlying method and plugin come from [Compound Engineering, maintained by Kieran Klaassen and Trevin Chow](https://every.to/guides/compound-engineering). This page describes my own multi-model setup as reviewed on **December 20, 2026**. The [Herdr coordinator](../herdr-coordinator/README.md), [Worktree cleanup](../worktree-cleanup/README.md), [Neon review skill](../neon/README.md), and [Claude Code guard hooks](../hooks/README.md) folders in this repository include their current cross-platform source and tests; intake and the sorter remain design notes.
 
 ## From question to working product
 
@@ -26,14 +26,14 @@ These are my configured roles, rather than a general ranking of models:
 | Repository research, implementation, debugging, and routine code review | Codex | Does the approach fit the actual code, and does the change work? |
 | Consequential architecture and readiness checks | Codex Sol; Astra for the cases below | Is there a material implementation or release problem? |
 | Unresolved design and interaction choices | Claude Fable 5.2 | Which alternative best serves the user, and what evidence could reverse that choice? |
-| Premise and risk review | GLM-5.4 | Which assumption, failure case, or alternative has been missed? |
-| High-risk independent review & coordinator lanes (Herdr coordination via `agy`, final review of irreversible-set code, frozen plans beside GLM, debug escalations, weekly rule-contradiction sweep) | Gemini 4 Neon | Supervise lanes end-to-end; surface cited defects, architectural blockers, missed root causes, or instruction contradictions |
+| High-risk independent review, premise challenge & coordinator lanes (Herdr coordination via `agy`, final review of irreversible-set code, frozen plans, debug escalations, weekly rule-contradiction sweep) | Gemini 4 Neon | Supervise lanes end-to-end; surface cited defects, architectural blockers, missed root causes, or instruction contradictions |
+| Bulk sweeps and history mining *(retired from standing review and premise seats Dec 18, 2026; sunsets Feb 2027)* | GLM-5.4 | Advisory only; no standing review gate |
 
 I select Codex by tier. A helper resolves the newest listed model in that tier, and the job runner records the concrete requested ID for each dispatch. The helper caches the catalog for a day and reports when it falls back to an older catalog or a pinned model. Routine workers request Sol at `high`; senior plan and code judgments usually request Sol at `xhigh`.
 
 The November 20 routine-model decision followed a [replay of five past implementation tasks](../results/2026-11-24-worker-selection.md). That comparison applies to the versions tested. Automatically selecting a newer version does not establish that it performs better. Dispatch records distinguish requested settings from any model identity the service can verify.
 
-If Claude is unavailable, Codex Sol at `xhigh` can fill its planning and synthesis roles, with the substitution recorded and a separate GLM review for substantial plans. A second model from the same family is still same-family review.
+If Claude is unavailable, Codex Sol at `xhigh` can fill its planning and synthesis roles, with the substitution recorded and a separate cross-family review for substantial plans. A second model from the same family is still same-family review.
 
 ### Matching review cost to the decision
 
@@ -41,7 +41,7 @@ On November 27, I narrowed Astra's role after reviewing its usage cost. It remai
 
 The detached-job runner requires a reason for an Astra start and checks a six-start allowance per local day. Going beyond that allowance requires a recorded override from me; resumed Astra jobs also count as new starts. On December 11, I renewed that hold for one week after a new Astra release changed token consumption, with the daily allowance due for recalibration from job records on December 18.
 
-On December 6, the [blind comparison of Gemini 4 Neon and GLM](../results/2026-12-03-reviewer-trial.md) settled the reviewer question. Neon earned a standing seat for high-risk independent review: final review of irreversible-set code before Ready, frozen Durable plans beside GLM, debug escalations after two falsified hypotheses, and a weekly contradiction sweep of the global instructions. Because Neon fails roughly one in eight calls, an empty or failed response counts as a failed review, never a clean one: retry once, then fall back to GLM and record the substitution. Once the trial answered its question, I retired the trial machinery (about 3,000 lines of replay, claim-checking, and scoring scripts).
+On December 6, the [blind comparison of Gemini 4 Neon and GLM](../results/2026-12-03-reviewer-trial.md) settled the reviewer question. Neon earned a standing seat for high-risk independent review: final review of irreversible-set code before Ready, frozen Durable plans, debug escalations after two falsified hypotheses, and a weekly contradiction sweep of the global instructions. Because Neon fails roughly one in eight calls, an empty or failed response counts as a failed review, never a clean one: retry once, and record any failed pass rather than treating silence as approval. Once the trial answered its question, I retired the trial machinery (about 3,000 lines of replay, claim-checking, and scoring scripts). On December 18, I retired GLM-5.4 from standing review and premise seats (sunsetting February 2027), reserving remaining quota for bulk sweeps, history mining, or explicit requests.
 
 ### Keeping or retiring a reviewer based on what it catches
 
