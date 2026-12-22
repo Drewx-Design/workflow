@@ -161,7 +161,7 @@ Copy [starter-instructions.md](starter-instructions.md) into:
   ```bash
   cp ~/CodeProjects/workflow/compound-engineering/starter-instructions.md ~/.claude/CLAUDE.md
   ```
-- Your Antigravity / Neon global rules (or repository `AGENTS.md`)
+- Your Antigravity / Neon global rules (`~/.gemini/config/GEMINI.md`, mirroring the shared rules alongside any CLI command-shape preferences) or repository `AGENTS.md`
 
 Adjust the wording to match your own preferences — keep rules short and give each rule **one home**.
 
@@ -179,6 +179,7 @@ Adjust the wording to match your own preferences — keep rules short and give e
    - Routine technical questions (file layout, test approach, sequencing, confirming the next stage) are answered automatically by the coordinator via `relay` against your lane brief.
    - Only **five decision kinds** interrupt you: `product`, `merge`, `credentials`, `facts`, and `plan` approval — always accompanied by the coordinator's recommendation.
    - If a worker hits a context boundary between stages, it writes a `/ce:handoff` note and the coordinator automatically rotates it via `herdr_coord.py fresh` in the same worktree.
+   - If a worker fails two correction rounds on the same defect or behavior, the coordinator applies the **two-round revert rule**: stop patching the accumulated branch, abandon/reset to a clean base, tighten the spec/invariants, and restart fresh.
 5. **Merge, clean up, and retro:**
    - When the PR is ready, inspect the 2–3 sentence summary and `Additions not traced to plan` block, polish anything UX-facing, and merge.
    - On closeout (`cleanup --closeout`), the coordinator automatically closes the finished tab and removes its verified clean merged worktree (keeping the branch); dirty or abandoned trees are marked done for the nightly `worktree-cleanup` salvage sweep.
