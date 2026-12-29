@@ -6,9 +6,9 @@ I'm sharing the setup so you can borrow the parts that make sense for your own w
 
 These notes cover my personal AI coding workflow. I use agents to investigate and implement changes. That creates coordination work of its own: findings need to become actionable issues, the backlog needs an order, workers need supervision, and unfinished work needs preserving.
 
-Six tools handle those recurring tasks. They form a working loop, with human decisions between the stages:
+Seven tools handle those recurring tasks. They form a working loop, with human decisions between the stages:
 
-**Findings → AI intake → issue backlog → sorter → coordinator → worktrees → cleanup**
+**Findings → AI intake → issue backlog → sorter → coordinator → worktrees → polish & cleanup**
 
 | Tool | The problem I use it to solve | Start here |
 | --- | --- | --- |
@@ -16,6 +16,7 @@ Six tools handle those recurring tasks. They form a working loop, with human dec
 | [Sorter](sorter/) | Decide what belongs in the next working set against a concrete product milestone. | [The formula and the rules around it](sorter/METHOD.md) |
 | [Herdr coordinator](herdr-coordinator/) | Run parallel workers and bring the decisions that need me back to one place. | [Quickstart & source](herdr-coordinator/README.md) |
 | [Neon review skill](neon/) | Invoke Gemini 4 Neon non-interactively via `agy` for independent cross-family plan, diff, and debug reviews. | [Quickstart & source](neon/README.md) |
+| [UI Elevate skill](ui-elevate/) | Elevate working web screens with design-system maturity checks, deterministic DOM checks (`measure.js`), Refero + Mobbin references, Nano Banana directions, and Before → After scorecards. | [Quickstart & source](ui-elevate/README.md) |
 | [Claude Code guard hooks](hooks/) | Prompt for fresh-session handoffs at 400K tokens (`stage_context_guard.py`) and nudge on missing UI scope inventories (`scope_plan_guard.py`). | [Install & settings snippet](hooks/README.md) |
 | [Worktree cleanup](worktree-cleanup/) | Clear abandoned checkouts while preserving work I may still need. | [Quickstart & source](worktree-cleanup/README.md) |
 
@@ -37,7 +38,7 @@ The sorter makes one of my tradeoffs explicit: **value gets more weight than eas
 
 I use and refine this workflow across Windows and macOS. The sorter makes my prioritization rules explicit. Intake carries evidence and acceptance criteria into the backlog. The coordinator manages worker handoffs, and cleanup checks activity and recovery conditions before removing a checkout.
 
-The **Herdr coordinator**, **Worktree cleanup**, **Neon review skill**, and **Claude Code guard hooks** folders are published with their current cross-platform (macOS and Windows) source, tests, and copy-and-use setup guides. Intake and the sorter are published as design notes; their full implementations are private. Intake also includes a [read-only excerpt of its automatic-action qualification rules](ai-intake/excerpt/README.md). A short [usage note](results/2026-10-27.md) records activity from the deployed tools.
+The **Herdr coordinator**, **Worktree cleanup**, **Neon review skill**, **UI Elevate skill**, and **Claude Code guard hooks** folders are published with their current cross-platform (macOS and Windows) source, tests/scripts, and copy-and-use setup guides. Intake and the sorter are published as design notes; their full implementations are private. Intake also includes a [read-only excerpt of its automatic-action qualification rules](ai-intake/excerpt/README.md). A short [usage note](results/2026-10-27.md) records activity from the deployed tools.
 
 The [December 22 setup notes](compound-engineering/README.md) cover model roles, cost controls, engineering discipline rules (design-twice + upfront invariants, an adversarial refuter + 2-source evidence bar on hard bugs, a refactor/perf proof bar, and a two-round revert rule for coordinators), and shared configuration across my two computers. A [five-task worker replay](results/2026-11-24-worker-selection.md) informed the November routine-model decision; a [blind reviewer comparison](results/2026-12-03-reviewer-trial.md) settled a December 6 decision to add Gemini 4 Neon for high-risk review and retire the trial machinery, Kimi was retired on December 14, and GLM-5.4 was retired from standing review and premise seats on December 18. The [coordinator's development notes](herdr-coordinator/README.md#newer-development-workflow) cover issue selection, stage-boundary rotation, queued comments, and immediate merged worktree cleanup. The cleanup folder describes [worktree recovery and transcript backup](worktree-cleanup/CURRENT.md).
 
