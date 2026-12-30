@@ -144,7 +144,12 @@ def ask(role: str, paths: list[str], run_id: str) -> tuple[int, str]:
     if result is None:
         print(f"Neon failed. Run: {run}", file=sys.stderr)
         return 1, "failed"
-    if not result["findings"] and role != "contradictions":
+    clean_reviewer = (
+        role == "reviewer"
+        and isinstance(result.get("clean_verdict"), str)
+        and bool(result["clean_verdict"].strip())
+    )
+    if not result["findings"] and role != "contradictions" and not clean_reviewer:
         print(f"Neon returned no findings; treat it as a failed review. Run: {run}", file=sys.stderr)
         return 3, "empty"
     print(json.dumps(result, indent=2))

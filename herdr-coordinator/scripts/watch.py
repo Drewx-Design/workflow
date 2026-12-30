@@ -822,6 +822,7 @@ def _settled_offset(worker):
 
 
 SETTLED_PROBE_SECONDS = 60
+DELIVERY_CONFIRM_GRACE_SECONDS = 30
 _SETTLED_PROBES: dict[tuple[str, str], float] = {}
 
 
@@ -1040,7 +1041,11 @@ def _poll_worker(worker, ops, now, keepalive=None):
             return
         delivery_unknown = pending["status"] == "delivery_unknown"
         if delivery_unknown:
-            actions.report_delivery_unknown(pending_id)
+            grace = (DELIVERY_CONFIRM_GRACE_SECONDS
+                     if str(pending.get("reason") or "").startswith("Send returned;")
+                     else 0)
+            if now - pending.get("created_at", now) >= grace:
+                actions.report_delivery_unknown(pending_id)
         elif state == "starting" and pending["status"] in {"delivered", "confirmed"}:
             actions.change_worker(worker["worker_id"], "running", now=now, expected=state, reason=None)
     if state == "starting" or inactive:

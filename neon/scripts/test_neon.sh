@@ -15,6 +15,7 @@ case "$STUB_NEON" in
   unavailable) exit 2 ;;
   failed) exit 1 ;;
   empty) printf '{"structured_output": {"role": "x", "findings": []}}' > "$run/raw.json" ;;
+  clean) printf '{"structured_output": {"role": "reviewer", "findings": [], "clean_verdict": "Verified all lines in a.txt with no defects."}}' > "$run/raw.json" ;;
   *) printf '{"structured_output": {"role": "x", "findings": [{"assertion": "a", "citations": []}]}}' > "$run/raw.json" ;;
 esac
 STUB
@@ -36,6 +37,8 @@ run 0 "findings: exit 0" -- --role reviewer a.txt
 python3 -c 'import json,sys; json.loads(sys.argv[1])' "$OUT" && PASS=$((PASS+1)) && echo "ok   - stdout is only JSON" || { FAIL=$((FAIL+1)); echo "FAIL - stdout is only JSON"; }
 grep -q '^=== FILE: a.txt ===$' "$ROOT"/home/runs/*/packet.txt && grep -q '^2: line two$' "$ROOT"/home/runs/*/packet.txt && PASS=$((PASS+1)) && echo "ok   - packet names the file relative to cwd" || { FAIL=$((FAIL+1)); echo "FAIL - packet naming"; }
 run 3 "empty reviewer answer is a failed review" STUB_NEON=empty -- --role reviewer a.txt
+run 0 "clean reviewer answer with clean_verdict exits 0" STUB_NEON=clean -- --role reviewer a.txt
+run 3 "clean_verdict does not exempt premise from findings" STUB_NEON=clean -- --role premise a.txt
 run 0 "empty contradictions sweep is clean" STUB_NEON=empty -- --role contradictions a.txt
 run 1 "Neon failure: exit 1" STUB_NEON=failed -- --role debug a.txt
 run 2 "Neon unavailable: exit 2" STUB_NEON=unavailable -- --role premise a.txt
@@ -43,6 +46,6 @@ run 4 "scan match: exit 4" STUB_SCAN=match -- --role reviewer a.txt
 run 5 "scan cannot run: exit 5, not a match" STUB_SCAN=broken -- --role reviewer a.txt
 run 5 "bad role: exit 5, not unavailable" -- --role brainstorm a.txt
 run 5 "missing file: exit 5" -- --role reviewer missing.txt
-[ "$(wc -l < "$ROOT/home/calls.log")" -eq 8 ] && PASS=$((PASS+1)) && echo "ok   - every call after argument parsing is logged" || { FAIL=$((FAIL+1)); echo "FAIL - calls.log lines"; }
+[ "$(wc -l < "$ROOT/home/calls.log")" -eq 10 ] && PASS=$((PASS+1)) && echo "ok   - every call after argument parsing is logged" || { FAIL=$((FAIL+1)); echo "FAIL - calls.log lines"; }
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

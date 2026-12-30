@@ -35,8 +35,8 @@ Stdout is a JSON object with a `findings` array, and nothing else. Each finding 
 
 ## Exit codes
 
-- `0`: findings printed. Check each citation against the source, then act on the finding unless code, a test, or a trace contradicts it. For `contradictions`, an empty list is a clean sweep.
-- `1` (failed) or `3` (no findings from `reviewer`, `premise`, or `debug`): a failed review, never a clean one. Retry once; if the retry also fails, report that Neon failed twice rather than treating the artifact as reviewed.
+- `0`: findings printed. Check each citation against the source, then act on the finding unless code, a test, or a trace contradicts it. For `contradictions`, an empty list is a clean sweep; for `reviewer`, an empty `findings` list is accepted only when `clean_verdict` states what was verified clean.
+- `1` (failed) or `3` (no findings from `premise` or `debug`, or from `reviewer` without a `clean_verdict`): a failed review, never a clean one. Retry once; if the retry also fails, report that Neon failed twice rather than treating the artifact as reviewed.
 - `2`: Neon unavailable (`agy` missing, signed out, or Gemini 4 Neon not listed). Report unavailability to the operator.
 - `4`: optional deny-list scan (`NEON_DENY_SCAN` or sibling `glm-opinion/scripts/deny-scan.sh`) matched a restricted name; nothing was sent. Remove the name and retry.
 - `5`: bad call arguments or unreadable file; nothing was sent. Fix the call.

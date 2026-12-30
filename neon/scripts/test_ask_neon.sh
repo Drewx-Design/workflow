@@ -115,6 +115,16 @@ case "$call" in
       failed-response-step)
         emit '{"event": "step_update", "step_update": {"step_index": 1, "state": "ERROR", "step_type": "agent_response", "error": "backend failed"}}' \
           "$(result '{"status": "SUCCESS", "response": "{}", "num_turns": 1}')" ;;
+      recovered-response-error)
+        emit '{"event": "step_update", "step_update": {"step_index": 3, "state": "ERROR", "step_type": "agent_response", "error": "transient backend error"}}' \
+          '{"event": "step_update", "step_update": {"step_index": 4, "state": "DONE", "step_type": "error_message"}}' \
+          '{"event": "step_update", "step_update": {"step_index": 5, "state": "DONE", "step_type": "agent_response", "text_delta": "{\"findings\": [{\"assertion\": \"p1\", \"citations\": []}]}"}}' \
+          '{"event": "step_update", "step_update": {"step_index": 6, "state": "DONE", "step_type": "finish"}}' \
+          "$(result '{"status": "SUCCESS", "structured_output": {"findings": [{"assertion": "p1", "citations": []}]}, "num_turns": 1}')" ;;
+      unrecovered-after-done)
+        emit "$answer_step" \
+          '{"event": "step_update", "step_update": {"step_index": 3, "state": "ERROR", "step_type": "agent_response", "error": "late backend error"}}' \
+          "$(result '{"status": "SUCCESS", "response": "{}", "num_turns": 1}')" ;;
       duplicate-key-step)
         emit '{"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "step_type": "agent_response"}}' \
           "$(result '{"status": "SUCCESS", "response": "{}", "num_turns": 1}')" ;;
@@ -371,6 +381,10 @@ run finish-active-last
 check 'a final finish that never completed is a format failure' failed 1 format
 run failed-response-step
 check 'a failed step beside a SUCCESS status fails the run' failed 1 agy-error
+run recovered-response-error
+check 'a transient agent_response error recovered by a later DONE response succeeds' metadata status success reason completed recovered_response_errors 1
+run unrecovered-after-done
+check 'a later agent_response error after an earlier DONE response still fails' failed 1 agy-error
 run duplicate-key-step
 check 'a duplicate JSON key cannot hide a tool step' failed 1 format
 run init-echoes-schema

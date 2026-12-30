@@ -1408,6 +1408,22 @@ class WatchTests(unittest.TestCase):
         self.assertIn("nudge", self.ops.notifications[0][4])
         self.assertEqual(len(self.ops.sends), 1)
 
+    def test_clean_send_suppresses_delivery_unknown_during_grace_window(self):
+        self.seed_records([PROMPT])
+        self.ops.confirm = False
+        action = actions.nudge("worker", ops=self.ops, action_id="grace-send")
+        self.assertEqual(action["status"], "delivery_unknown")
+        created = action["created_at"]
+        # Clean send emits no immediate delivery_unknown event and stays quiet within grace window.
+        self.assertEqual(sum(e["kind"] == "delivery_unknown" for e in registry.read_events(0)), 0)
+        watch.poll_once(ops=self.ops, now=created + watch.DELIVERY_CONFIRM_GRACE_SECONDS - 1)
+        self.assertEqual(sum(e["kind"] == "delivery_unknown" for e in registry.read_events(0)), 0)
+        self.assertEqual(len(self.ops.notifications), 0)
+        # Once grace expires with no transcript confirmation, it notifies exactly once.
+        watch.poll_once(ops=self.ops, now=created + watch.DELIVERY_CONFIRM_GRACE_SECONDS)
+        self.assertEqual(sum(e["kind"] == "delivery_unknown" for e in registry.read_events(0)), 1)
+        self.assertEqual(len(self.ops.notifications), 1)
+
     def test_settled_worker_returns_to_running_when_a_typed_prompt_is_answered(self):
         notice = copy.deepcopy(PROMPT)
         notice["message"]["content"] = background_notification("bg-1")["message"]["content"]

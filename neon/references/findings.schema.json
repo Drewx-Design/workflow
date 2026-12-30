@@ -12,6 +12,11 @@
     "findings": {
       "type": "array",
       "items": {"$ref": "#/$defs/finding"}
+    },
+    "clean_verdict": {
+      "type": "string",
+      "pattern": "\\S",
+      "description": "For reviewer only when findings is empty: a concrete one-sentence statement of what was verified clean in the packet."
     }
   },
   "if": {"properties": {"role": {"const": "contradictions"}}},

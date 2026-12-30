@@ -960,7 +960,7 @@ def _stage_refusal(action):
             f"Relay a plain instruction to write the handoff note to {note}, then run fresh.")
 
 
-def _unknown(action_id, exc):
+def _unknown(action_id, exc, *, notify=True):
     if isinstance(exc, _CommandRejected):
         return _failed(action_id, exc)
     def record(doc):
@@ -971,7 +971,8 @@ def _unknown(action_id, exc):
     registry.update(record)
     if _never_typed(registry.load()["actions"][action_id]):
         return _failed(action_id, f"{exc}; nothing was typed")
-    report_delivery_unknown(action_id)
+    if notify:
+        report_delivery_unknown(action_id)
     return registry.load()["actions"][action_id]
 
 
@@ -1065,7 +1066,11 @@ def _send(worker, kind, text, *, ops, action_id=None, reserve=False, form=False,
         change_worker(worker["worker_id"], "running", last_growth_at=time.time(), reason=None)
         action = reconcile_action(action_id, ops=ops, lane=lane)
         if action["status"] == "delivery_unknown":
-            return _unknown(action_id, "Send returned; awaiting transcript confirmation (no automatic retry)")
+            # A clean send takes Claude Code 0.1–19s to flush to its transcript; keep
+            # status=delivery_unknown (no automatic retry) and let watch.py notify only if
+            # it stays unconfirmed past its grace window.
+            return _unknown(action_id, "Send returned; awaiting transcript confirmation (no automatic retry)",
+                            notify=False)
         return action
     except (ActionError, OSError, TimeoutError) as exc:
         return _unknown(action_id, exc)

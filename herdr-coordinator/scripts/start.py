@@ -34,7 +34,7 @@ COMMAND_TIMEOUT = 60.0
 AGENT_TIMEOUT_MS = 60_000
 RENAME_TIMEOUT = 5.0  # runs under the registry lock, which other writers wait 10 s for
 DEFAULT_PERMISSION_MODE = "auto"
-AGENT_MODEL = "claude-opus-5-5"
+AGENT_MODEL = "claude-opus-5-6"
 ENTRY_COMMANDS = ("ce-work", "ce-debug", "lfg", "ce-brainstorm", "ce-strategy", "ce-plan")
 SLOT_STATES = frozenset({
     "starting", "running", "in_tool", "question", "quota_wait", "stalled",

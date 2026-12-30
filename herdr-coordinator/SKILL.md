@@ -137,7 +137,7 @@ If any command refuses with `"Legacy coordinator state exists; run retire-legacy
 
 - **`start --entry <command>`:** use it only when Drew names the command for an issue that has no label and no `CE entry:` line. A label or body line still wins over it. The command must be one of `ce-work`, `ce-debug`, `lfg`, `ce-brainstorm`, `ce-strategy`, `ce-plan`.
 
-Workers start on Opus 5.5 in auto mode, in a sibling worktree branched from `origin/main` after a fast fetch (falling back to HEAD only if `origin/main` does not exist; a new tree with a `package-lock.json` gets a detached `npm ci`, logged under the coordinator's `installs/` folder), each opened without taking focus as a tab in your coordinator space (or, with no bound space, in its own workspace). Drew can click into any of them. Cleanup closes only the worker's own tab or pane, never your space.
+Workers start on Opus 5.6 in auto mode, in a sibling worktree branched from `origin/main` after a fast fetch (falling back to HEAD only if `origin/main` does not exist; a new tree with a `package-lock.json` gets a detached `npm ci`, logged under the coordinator's `installs/` folder), each opened without taking focus as a tab in your coordinator space (or, with no bound space, in its own workspace). Drew can click into any of them. Cleanup closes only the worker's own tab or pane, never your space.
 
 ## Fixer lane
 

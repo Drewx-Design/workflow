@@ -2934,7 +2934,7 @@ class ActionTests(unittest.TestCase):
         self.assertEqual(result["status"], "delivered")
         self.assertEqual(self.ops.start_calls[0], (
             "agent", "start", "worker", "--kind", "claude", "--pane", "pane-1", "--",
-            "--resume", "session-1", "--name", "C3-A", "--model", "claude-opus-5-5", "--permission-mode", "bypassPermissions",
+            "--resume", "session-1", "--name", "C3-A", "--model", "claude-opus-5-6", "--permission-mode", "bypassPermissions",
             "--append-system-prompt", lanes.worker_note("seo", "C3", "norm-98 [bcefc3]")))
         self.assertIn("lane seo, coordinated by C3 (messaging name: norm-98 [bcefc3])", self.ops.start_calls[0][-1])
         worker = registry.load()["workers"]["worker"]

@@ -40,7 +40,7 @@ def _home() -> Path:
 
 
 @contextmanager
-def locked(timeout=10):
+def locked(timeout=20):
     """Hold an exclusive lock on byte zero, including while exceptions unwind."""
     home = _home()
     home.mkdir(parents=True, exist_ok=True)

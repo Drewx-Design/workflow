@@ -12,7 +12,13 @@
 
 ## Install
 
-See the [Quickstart in README.md](README.md#quickstart-copy--use) for symlinking into `~/.claude/skills/herdr-coordinator`, configuring Claude Code permissions, linking the optional Insight panel plugin, and registering the macOS LaunchAgent or Windows logon task.
+See the [Quickstart in README.md](README.md#quickstart-copy--use) for symlinking into `~/.claude/skills/herdr-coordinator` (and `~/.agents/skills/herdr-coordinator` if coordinating from Antigravity), configuring permissions, linking the optional Insight panel plugin, and registering the macOS LaunchAgent or Windows logon task.
+
+## Before your first run (3 things to customize)
+
+1. **Default worker model (`scripts/start.py`):** `AGENT_MODEL` defaults to `"claude-opus-5-6"`. Change it (plus the matching line in `SKILL.md`) if you want workers on another Claude model (e.g., `claude-sonnet-5-6`).
+2. **Operator name & repo-specific checks (`SKILL.md`):** `SKILL.md` is published directly from the author's production workflow, so it addresses the human operator as `"Drew"` and includes `example-repo:` parentheticals for optional bundle-wide lint/E2E checks. You can swap `"Drew"` to your name in `SKILL.md` and replace or drop the `example-repo:` checks to match your own repo (leave the Python scripts untouched so the test suite stays green).
+3. **Optional Wyrd bridge:** Leave `wyrd_lane` and `wyrd_employees` unset (the default) unless you use Wyrd Connect — the watcher and CLI skip Wyrd automatically when unconfigured.
 
 ## Configuration
 

@@ -700,7 +700,7 @@ class StartTests(unittest.TestCase):
                     if kind == "herdr" and args[:2] == ("agent", "start"))
         self.assertEqual(args[args.index("--") + 1:], (
             "--name", "C3-A Issue 12",
-            "--model", "claude-opus-5-5", "--permission-mode", "auto", "--append-system-prompt",
+            "--model", "claude-opus-5-6", "--permission-mode", "auto", "--append-system-prompt",
             lanes.worker_note("seo", "C3", "norm-98 [bcefc3]")))
         self.assertIn("lane seo, coordinated by C3 (messaging name: norm-98 [bcefc3])", args[-1])
 
@@ -910,7 +910,7 @@ class StartTests(unittest.TestCase):
                 self.assertEqual(args[-9:-7], ("--", "--name"))
                 self.assertRegex(args[-7], r"^repo with spaces-[ABC] Issue \d+$")
                 self.assertEqual(args[-6:], (
-                    "--model", "claude-opus-5-5", "--permission-mode", "auto", "--append-system-prompt",
+                    "--model", "claude-opus-5-6", "--permission-mode", "auto", "--append-system-prompt",
                     lanes.worker_note("main", "repo with spaces", None)))
             if kind == "herdr" and args[:2] == ("worktree", "open"):
                 issue = Path(args[args.index("--path") + 1]).name.rsplit("-", 1)[-1]

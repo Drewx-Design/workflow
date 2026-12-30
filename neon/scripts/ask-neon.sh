@@ -216,7 +216,7 @@ def classify(events, malformed, envelope, result_problem, finishes, failed_steps
 
 
 client_model = None
-schema_steps = schema_rejected = None
+schema_steps = schema_rejected = recovered_response_errors = None
 denied_tool_steps = set()
 if not reason:
     events, malformed = read_stream((run / "raw.jsonl").read_bytes())
@@ -232,6 +232,7 @@ if not reason:
         envelope = events[results[0]]["result"]
         (run / "raw.json").write_text(json.dumps(envelope) + "\n", encoding="utf-8")
     finishes, failed_steps, refusal_states = [], 0, {}
+    response_errors, last_response_done = [], -1
     for event in events:
         init = event.get("init") if event.get("event") == "init" else None
         if isinstance(init, dict) and isinstance(init.get("model"), str):
@@ -260,8 +261,20 @@ if not reason:
             malformed = True
         elif step["step_type"] == "finish":
             finishes.append(step)
+        elif step["step_type"] == "agent_response":
+            if step["state"] == "DONE" and index is not None:
+                last_response_done = max(last_response_done, index)
+            elif step["state"] == "ERROR":
+                response_errors.append(index)
         elif step["state"] == "ERROR" and (index is None or step["step_type"] not in ("tool", "subagent")):
             failed_steps += 1
+    # An internal agy retry emits an ERROR agent_response step before a later DONE
+    # agent_response step succeeds. Treat recovered retries as telemetry, not failure;
+    # any unrecovered ERROR (no later DONE agent_response) still fails as agy-error.
+    recovered_response_errors = sum(
+        1 for err_idx in response_errors if err_idx is not None and err_idx < last_response_done
+    )
+    failed_steps += len(response_errors) - recovered_response_errors
     denied_tool_steps = {index for index, state in refusal_states.items() if state == "ERROR"}
     schema_steps = sum(step["state"] in {"DONE", "ERROR"} for step in finishes)
     schema_rejected = sum(step["state"] == "ERROR" for step in finishes)
@@ -286,6 +299,7 @@ metadata = {
     "schema_attempts": schema_steps,
     "schema_rejections": schema_rejected,
     "denied_tool_attempts": len(denied_tool_steps),
+    "recovered_response_errors": recovered_response_errors,
 }
 (run / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 print(reason)
@@ -369,6 +383,7 @@ message = {"event": "user", "message": {"content": content}}
 sys.stdout.write(json.dumps(message) + "\n")
 ' "$role_prompt" "$packet" | (
   cd -- "$workspace" || exit 1
+  export NEON_RUN=1
   exec "$agy" --sandbox --disable-slash-commands --settings "$settings" \
     --input-format stream-json --output-format stream-json \
     --print-timeout "${timeout}s" --json-schema "$schema" \

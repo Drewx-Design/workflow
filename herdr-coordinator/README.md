@@ -27,6 +27,7 @@ New-Item -ItemType Junction -Path "$HOME/.claude/skills/herdr-coordinator" -Targ
 ### Enable & verify
 
 1. **Allow the CLI in Claude Code** (`/permissions` → Allow): add `Bash(python3 *herdr_coord.py*)` (macOS) or `PowerShell(python *herdr_coord.py*)` / `Bash(python *herdr_coord.py*)` (Windows).
+   - **Using Antigravity (`agy`) as the coordinator?** Also symlink `ln -s ~/CodeProjects/workflow/herdr-coordinator ~/.agents/skills/herdr-coordinator`, allow `command(python3 ...herdr_coord.py)` in `~/.gemini/antigravity-cli/settings.json`, and tell `agy` in `~/.gemini/config/GEMINI.md` to run `herdr_coord.py` with `BypassSandbox: true` on the first try (it reads/writes outside the repo workspace).
 2. **Optional Insight panel (macOS/Linux):** `herdr plugin link ~/.claude/skills/herdr-coordinator`
 3. **Optional reboot recovery schedule:**
    - macOS: edit `YOUR_USERNAME` in [schedule/com.user.herdr-revive.plist](schedule/com.user.herdr-revive.plist), copy it to `~/Library/LaunchAgents/`, and run `launchctl load -w ~/Library/LaunchAgents/com.user.herdr-revive.plist`.
